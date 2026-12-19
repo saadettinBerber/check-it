@@ -1,6 +1,6 @@
 # check-it mimarisi
 
-**20 Aralık 2026** · Onaylanan mimari kararlar, gerekçeler, crate sınırları, yürütme yaşam döngüsü ve geliştirme fazları. İlgili belgeler: [decision.md](decision.md), [DICTIONARY.md](DICTIONARY.md) ve [research.md](plans/research.md).
+**20 Aralık 2026** · Onaylanan mimari kararlar, gerekçeler, crate sınırları, yürütme yaşam döngüsü ve geliştirme fazları. İlgili belgeler: [decision.md](decision.md), [DICTIONARY.md](DICTIONARY.md) ve [research.md](research.md).
 
 ## 1. Amaç ve Kapsam
 

@@ -48,7 +48,7 @@ Mevcut `my-setup` betiklerindeki ortak denetim kurallarını sıfır bağımlıl
 
 ## Değişen türler
 
-Yeni proje olduğu için önerilen `check-it-core` türleri [architecture.md](../architecture.md#çekirdek-alan-türleri-check-it-core) tablosunda özetlenmiştir. Her tür tek bir sorumluluğa odaklanır; hiçbir tür I/O veya dış araç bağımlılığı taşımaz.
+Yeni proje olduğu için önerilen `check-it-core` türleri [architecture.md](architecture.md#çekirdek-alan-türleri-check-it-core) tablosunda özetlenmiştir. Her tür tek bir sorumluluğa odaklanır; hiçbir tür I/O veya dış araç bağımlılığı taşımaz.
 
 ## Kapanan tasarım kararları
 
