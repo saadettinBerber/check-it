@@ -53,15 +53,77 @@ pub struct ExecutionPlan {
 }
 
 pub fn build_plan(
-    _config: &EffectiveConfig,
+    config: &EffectiveConfig,
     options: &RunOptions,
 ) -> Result<ExecutionPlan, CoreError> {
+    let flow = config
+        .flows
+        .get(&options.flow_name)
+        .ok_or_else(|| CoreError::UnknownFlow {
+            flow_name: options.flow_name.clone(),
+        })?;
+    let groups = resolve_groups(config, flow, options)?;
     Ok(ExecutionPlan {
         flow_name: options.flow_name.clone(),
-        diff_scoped: false,
+        diff_scoped: flow.diff_scoped,
         output_mode: options.output_mode,
-        groups: Vec::new(),
+        groups,
     })
+}
+
+fn resolve_groups(
+    config: &EffectiveConfig,
+    flow: &FlowSpec,
+    options: &RunOptions,
+) -> Result<Vec<PlanGroup>, CoreError> {
+    let mut resolved = Vec::new();
+    for group in &flow.groups {
+        if let Some(plan_group) = resolve_group(config, group, options)? {
+            resolved.push(plan_group);
+        }
+    }
+    Ok(resolved)
+}
+
+fn resolve_group(
+    config: &EffectiveConfig,
+    group: &FlowGroup,
+    options: &RunOptions,
+) -> Result<Option<PlanGroup>, CoreError> {
+    match group {
+        FlowGroup::Parallel(ids) => {
+            let steps = resolve_steps(config, ids, options)?;
+            Ok((!steps.is_empty()).then_some(PlanGroup::Parallel(steps)))
+        }
+        FlowGroup::Serial(ids) => {
+            let steps = resolve_steps(config, ids, options)?;
+            Ok((!steps.is_empty()).then_some(PlanGroup::Serial(steps)))
+        }
+    }
+}
+
+fn resolve_steps(
+    config: &EffectiveConfig,
+    step_ids: &[String],
+    options: &RunOptions,
+) -> Result<Vec<PlanStep>, CoreError> {
+    let mut steps = Vec::new();
+    for step_id in step_ids {
+        let spec = config
+            .steps
+            .get(step_id)
+            .ok_or_else(|| CoreError::UnknownStep {
+                flow_name: options.flow_name.clone(),
+                step_id: step_id.clone(),
+            })?;
+        if spec.enabled {
+            steps.push(PlanStep {
+                step: spec.clone(),
+                scope_mode: options.scope_mode,
+            });
+        }
+    }
+    Ok(steps)
 }
 
 #[cfg(test)]
@@ -72,10 +134,23 @@ mod tests {
     use crate::config::{EffectiveConfig, LayerOrigin, StepKind, StepSpec};
     use crate::error::CoreError;
 
-    fn sample_step(id: &str, enabled: bool) -> StepSpec {
+    fn enabled_step(id: &str) -> StepSpec {
+        build_step(id, StepState::Enabled)
+    }
+
+    fn disabled_step(id: &str) -> StepSpec {
+        build_step(id, StepState::Disabled)
+    }
+
+    enum StepState {
+        Enabled,
+        Disabled,
+    }
+
+    fn build_step(id: &str, state: StepState) -> StepSpec {
         StepSpec {
             id: id.to_owned(),
-            enabled,
+            enabled: matches!(state, StepState::Enabled),
             kind: StepKind::Builtin {
                 tool: id.to_owned(),
             },
@@ -85,6 +160,28 @@ mod tests {
             working_dir: None,
             timeout_secs: None,
             origin: LayerOrigin::Embedded,
+        }
+    }
+
+    fn parallel(ids: &[&str]) -> FlowGroup {
+        FlowGroup::Parallel(ids.iter().map(|id| (*id).to_owned()).collect())
+    }
+
+    fn serial(ids: &[&str]) -> FlowGroup {
+        FlowGroup::Serial(ids.iter().map(|id| (*id).to_owned()).collect())
+    }
+
+    fn scoped_flow(groups: Vec<FlowGroup>) -> FlowSpec {
+        FlowSpec {
+            groups,
+            diff_scoped: true,
+        }
+    }
+
+    fn full_flow(groups: Vec<FlowGroup>) -> FlowSpec {
+        FlowSpec {
+            groups,
+            diff_scoped: false,
         }
     }
 
@@ -125,17 +222,11 @@ mod tests {
 
     #[test]
     fn builds_execution_plan_preserving_parallel_and_serial_groups() {
-        let flow = FlowSpec {
-            groups: vec![
-                FlowGroup::Parallel(vec!["rustfmt".to_owned(), "clippy".to_owned()]),
-                FlowGroup::Serial(vec!["mutants".to_owned()]),
-            ],
-            diff_scoped: true,
-        };
+        let flow = scoped_flow(vec![parallel(&["rustfmt", "clippy"]), serial(&["mutants"])]);
         let steps = vec![
-            sample_step("rustfmt", true),
-            sample_step("clippy", true),
-            sample_step("mutants", true),
+            enabled_step("rustfmt"),
+            enabled_step("clippy"),
+            enabled_step("mutants"),
         ];
         let config = sample_config(steps, vec![("default", flow)]);
 
@@ -154,16 +245,10 @@ mod tests {
 
     #[test]
     fn marks_plan_diff_scoped_according_to_flow_definition() {
-        let scoped = FlowSpec {
-            groups: vec![FlowGroup::Serial(vec!["clippy".to_owned()])],
-            diff_scoped: true,
-        };
-        let full = FlowSpec {
-            groups: vec![FlowGroup::Serial(vec!["clippy".to_owned()])],
-            diff_scoped: false,
-        };
+        let scoped = scoped_flow(vec![serial(&["clippy"])]);
+        let full = full_flow(vec![serial(&["clippy"])]);
         let config = sample_config(
-            vec![sample_step("clippy", true)],
+            vec![enabled_step("clippy")],
             vec![("scoped", scoped), ("full", full)],
         );
 
@@ -176,20 +261,11 @@ mod tests {
 
     #[test]
     fn excludes_disabled_steps_and_rejects_unknown_step_references() {
-        let flow_disabled = FlowSpec {
-            groups: vec![
-                FlowGroup::Parallel(vec!["off".to_owned()]),
-                FlowGroup::Serial(vec!["on".to_owned(), "off".to_owned()]),
-            ],
-            diff_scoped: true,
-        };
-        let flow_missing = FlowSpec {
-            groups: vec![FlowGroup::Serial(vec!["ghost".to_owned()])],
-            diff_scoped: true,
-        };
+        let filtered = scoped_flow(vec![parallel(&["off"]), serial(&["on", "off"])]);
+        let broken = scoped_flow(vec![serial(&["ghost"])]);
         let config = sample_config(
-            vec![sample_step("on", true), sample_step("off", false)],
-            vec![("filtered", flow_disabled), ("broken", flow_missing)],
+            vec![enabled_step("on"), disabled_step("off")],
+            vec![("filtered", filtered), ("broken", broken)],
         );
         let plan = build_plan(&config, &run_options("filtered")).expect("filtered plan");
         let summary: Vec<_> = plan.groups.iter().map(group_step_ids).collect();

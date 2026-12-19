@@ -24,7 +24,7 @@ pub enum CoreError {
 }
 
 impl fmt::Display for CoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StepKindChanged {
                 step_id,
@@ -32,18 +32,15 @@ impl fmt::Display for CoreError {
                 next,
                 origin,
             } => write!(
-                formatter,
+                f,
                 "step '{step_id}' changed kind from {previous:?} to {next:?} in {origin:?}"
             ),
             Self::MissingStepKind { step_id, origin } => {
-                write!(formatter, "step '{step_id}' is missing kind in {origin:?}")
+                write!(f, "step '{step_id}' is missing kind in {origin:?}")
             }
-            Self::UnknownFlow { flow_name } => write!(formatter, "unknown flow '{flow_name}'"),
+            Self::UnknownFlow { flow_name } => write!(f, "unknown flow '{flow_name}'"),
             Self::UnknownStep { flow_name, step_id } => {
-                write!(
-                    formatter,
-                    "flow '{flow_name}' references unknown step '{step_id}'"
-                )
+                write!(f, "flow '{flow_name}' references unknown step '{step_id}'")
             }
         }
     }

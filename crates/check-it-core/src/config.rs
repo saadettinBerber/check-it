@@ -91,12 +91,19 @@ pub fn merge_layers(layers: &[ConfigLayer]) -> Result<EffectiveConfig, CoreError
     let mut effective = EffectiveConfig::default();
     for layer in layers {
         apply_defaults(&mut effective, &layer.defaults);
+        apply_flows(&mut effective, &layer.flows);
         for (step_id, patch) in &layer.steps {
             let origin = patch.origin.unwrap_or(layer.origin);
             apply_step_layer(&mut effective.steps, step_id, (patch, origin))?;
         }
     }
     Ok(effective)
+}
+
+fn apply_flows(effective: &mut EffectiveConfig, flows: &BTreeMap<String, FlowSpec>) {
+    for (name, spec) in flows {
+        effective.flows.insert(name.clone(), spec.clone());
+    }
 }
 
 fn apply_defaults(effective: &mut EffectiveConfig, defaults: &DefaultsLayer) {
