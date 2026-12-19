@@ -2,6 +2,8 @@
 
 mod diff;
 mod error;
+mod inspector;
 
 pub use diff::parse_unified_diff_hunks;
 pub use error::GitError;
+pub use inspector::{GitInspector, GitRepoInfo};
