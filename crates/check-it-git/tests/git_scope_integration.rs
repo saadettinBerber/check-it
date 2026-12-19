@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use check_it_core::{FileDiff, LineRange};
-use check_it_git::GitInspector;
+use check_it_git::{GitError, GitInspector};
 use check_it_platform::{
     CommandOutput, CommandRunner, CommandSpec, PlatformError, SystemCommandRunner,
     canonicalize_or_lexical,
@@ -160,4 +160,55 @@ fn computes_merge_base_between_branch_and_head() {
         .expect("merge base");
 
     assert_eq!(merge_base, base_sha);
+}
+
+#[test]
+fn empty_repo_before_first_commit_treats_untracked_files_as_new() {
+    let temp = TempDir::new().expect("tempdir");
+    init_repo(temp.path());
+    write_file(temp.path(), "src/main.rs", "fn main() {}\n");
+    write_file(temp.path(), "notes/todo.txt", "item\n");
+    let runner = isolated_runner();
+    let inspector = GitInspector::new(&runner);
+
+    let scope = inspector
+        .diff_scope(temp.path(), "HEAD")
+        .expect("unborn repo scope");
+
+    assert_eq!(scope.file_count(), 2);
+    assert_eq!(scope.get("src/main.rs"), Some(&FileDiff::WholeFile));
+    assert_eq!(scope.get("notes/todo.txt"), Some(&FileDiff::WholeFile));
+}
+
+#[test]
+fn invalid_since_commit_returns_typed_error() {
+    let temp = TempDir::new().expect("tempdir");
+    init_committed_repo(temp.path(), "src/lib.rs", "fn a() {}\n");
+    let runner = isolated_runner();
+    let inspector = GitInspector::new(&runner);
+
+    let err = inspector
+        .diff_scope(temp.path(), "nonexistent-rev-abc123")
+        .expect_err("invalid revision should fail");
+
+    assert!(matches!(
+        err,
+        GitError::InvalidRevision { ref rev } if rev == "nonexistent-rev-abc123"
+    ));
+}
+
+#[test]
+fn outside_git_repo_returns_not_a_repository_error() {
+    let temp = TempDir::new().expect("tempdir");
+    let runner = isolated_runner();
+    let inspector = GitInspector::new(&runner);
+
+    let err = inspector
+        .repo_info(temp.path())
+        .expect_err("directory outside git repo should fail");
+
+    assert!(matches!(
+        err,
+        GitError::NotARepository { ref path } if path == temp.path()
+    ));
 }
