@@ -21,6 +21,16 @@ pub enum CoreError {
         flow_name: String,
         step_id: String,
     },
+    InvalidLineRange {
+        start: usize,
+        end: usize,
+    },
+    InvalidLine {
+        line: usize,
+    },
+    InvalidPath {
+        path: String,
+    },
 }
 
 impl fmt::Display for CoreError {
@@ -42,6 +52,11 @@ impl fmt::Display for CoreError {
             Self::UnknownStep { flow_name, step_id } => {
                 write!(f, "flow '{flow_name}' references unknown step '{step_id}'")
             }
+            Self::InvalidLineRange { start, end } => {
+                write!(f, "invalid line range {start}..={end}")
+            }
+            Self::InvalidLine { line } => write!(f, "invalid line number {line}"),
+            Self::InvalidPath { path } => write!(f, "invalid path '{path}'"),
         }
     }
 }

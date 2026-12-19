@@ -195,6 +195,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, spec)| (name.to_owned(), spec))
                 .collect(),
+            shadow_rules: Vec::new(),
             strict: false,
             timeout_secs: None,
         }

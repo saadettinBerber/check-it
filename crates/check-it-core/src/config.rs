@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::CoreError;
+use crate::finding::ShadowRule;
 use crate::plan::FlowSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,7 @@ pub struct ConfigLayer {
     pub origin: LayerOrigin,
     pub steps: BTreeMap<String, StepLayer>,
     pub flows: BTreeMap<String, FlowSpec>,
+    pub shadow_rules: Vec<ShadowRule>,
     pub defaults: DefaultsLayer,
 }
 
@@ -83,6 +85,7 @@ pub struct ConfigLayer {
 pub struct EffectiveConfig {
     pub steps: BTreeMap<String, StepSpec>,
     pub flows: BTreeMap<String, FlowSpec>,
+    pub shadow_rules: Vec<ShadowRule>,
     pub strict: bool,
     pub timeout_secs: Option<u64>,
 }
@@ -255,6 +258,7 @@ mod tests {
             origin,
             steps: BTreeMap::from([(step_id.to_owned(), step)]),
             flows: BTreeMap::new(),
+            shadow_rules: Vec::new(),
             defaults: DefaultsLayer::default(),
         }
     }
