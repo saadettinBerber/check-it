@@ -6,10 +6,10 @@ use std::path::Path;
 
 use check_it_adapters::java_format::run_java_format;
 use check_it_core::{
-    DiffScope, FileDiff, Finding, FindingKind, LineRange, PlanStep, ScopeMode, Severity,
-    ToolOutcome,
+    DiffScope, FileDiff, Finding, FindingKind, FormatMode, LineRange, PlanStep, ScopeMode,
+    Severity, ToolOutcome,
 };
-use check_it_platform::CommandSpec;
+use check_it_platform::{CommandSpec, PlatformError};
 use tempfile::TempDir;
 
 use common::{RecordingRunner, assert_env_error, builtin_step, command_output, context_at};
@@ -79,6 +79,58 @@ fn returns_environment_error_when_formatter_jar_is_missing() {
 
     assert_env_error(outcome, "google-java-format", JAR_NAME);
     assert!(runner.calls().is_empty());
+}
+
+#[test]
+fn passes_replace_flag_in_format_apply_mode() {
+    let temp = TempDir::new().expect("tempdir");
+    let scope = single_java_scope("src/main/java/App.java");
+    let (mut ctx, jar_path) = setup_java_context(&temp, &scope);
+    ctx.format_mode = FormatMode::Apply;
+    let runner = RecordingRunner::returning(command_output(0, "", ""));
+
+    let outcome = run_java_format(&java_format_step(ScopeMode::WholeFile), &ctx, &runner);
+
+    assert_eq!(outcome, ToolOutcome::ScopedFindings(Vec::new()));
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_java_exports_and_flags(&calls[0].args, &jar_path);
+    assert!(has_flag(&calls[0].args, "--replace"));
+}
+
+#[test]
+fn returns_environment_error_when_java_formatter_exits_nonzero() {
+    let temp = TempDir::new().expect("tempdir");
+    let scope = single_java_scope("src/main/java/App.java");
+    let (mut ctx, _) = setup_java_context(&temp, &scope);
+    let step = java_format_step(ScopeMode::WholeFile);
+    let failing = RecordingRunner::returning(command_output(2, "", "syntax error"));
+    let missing = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
+        program: "java".to_owned(),
+    });
+
+    assert_env_error(
+        run_java_format(&step, &ctx, &failing),
+        "google-java-format",
+        "syntax error",
+    );
+    ctx.format_mode = FormatMode::Apply;
+    assert_env_error(
+        run_java_format(&step, &ctx, &failing),
+        "google-java-format",
+        "syntax error",
+    );
+    assert_env_error(
+        run_java_format(&step, &ctx, &missing),
+        "google-java-format",
+        "not found",
+    );
+}
+
+fn single_java_scope(path: &str) -> DiffScope {
+    let mut scope = DiffScope::new();
+    scope.insert(path, FileDiff::WholeFile).expect("insert");
+    scope
 }
 
 fn setup_java_context(
