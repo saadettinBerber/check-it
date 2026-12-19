@@ -1,0 +1,24 @@
+[package]
+name = "check-it-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "check-it"
+path = "src/main.rs"
+
+[lib]
+name = "check_it_cli"
+path = "src/lib.rs"
+
+[dependencies]
+check-it-core.workspace = true
+check-it-platform.workspace = true
+check-it-git.workspace = true
+check-it-config.workspace = true
+check-it-adapters.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

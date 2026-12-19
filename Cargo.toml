@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/check-it-core",
+    "crates/check-it-platform",
+    "crates/check-it-git",
+    "crates/check-it-config",
+    "crates/check-it-adapters",
+    "crates/check-it-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+check-it-core = { path = "crates/check-it-core" }
+check-it-platform = { path = "crates/check-it-platform" }
+check-it-git = { path = "crates/check-it-git" }
+check-it-config = { path = "crates/check-it-config" }
+check-it-adapters = { path = "crates/check-it-adapters" }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+dirs = "6.0.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml_ng = "0.10.0"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+toml = "0.8.23"
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2

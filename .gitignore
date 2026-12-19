@@ -1,0 +1,4 @@
+/target
+.worktrees/
+.check-it.local.yaml
+.DS_Store

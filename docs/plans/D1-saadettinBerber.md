@@ -31,6 +31,6 @@
 
 ## Bitiş
 
-- [ ] 6 crate ve `[[bin]] name = "check-it"` derleniyor.
-- [ ] `cargo tree -p check-it-core --edges normal` sıfır dış bağımlılık gösteriyor.
-- [ ] 4 zorunlu kontrol yeşil ve ilk iskelet commit'i `main` üzerinde kaydedildi.
+- [x] 6 crate ve `[[bin]] name = "check-it"` derleniyor.
+- [x] `cargo tree -p check-it-core --edges normal` sıfır dış bağımlılık gösteriyor.
+- [x] 4 zorunlu kontrol yeşil ve ilk iskelet commit'i `main` üzerinde kaydedildi.
