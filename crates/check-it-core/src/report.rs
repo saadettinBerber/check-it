@@ -1,4 +1,7 @@
-use crate::finding::Finding;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use crate::finding::{Finding, Severity};
 use crate::plan::OutputMode;
 
 pub const SEVEN_DAYS_SECS: u64 = 7 * 86_400;
@@ -73,38 +76,172 @@ pub struct PrunePlan {
 }
 
 pub fn build_report(
-    _outcomes: &[ToolOutcome],
+    outcomes: &[ToolOutcome],
     checked_files: usize,
     output_mode: OutputMode,
 ) -> Report {
+    let (findings, environment_errors) = partition_outcomes(outcomes);
+    let (errors, warnings) = partition_severity(&findings);
+    let strict = matches!(output_mode, OutputMode::Strict);
+    let counts = (errors.len(), warnings.len());
+    let exit_outcome = resolve_exit_outcome(&environment_errors, counts, output_mode);
     Report {
         checked_files,
-        error_count: 0,
-        warning_count: 0,
-        stdout_groups: Vec::new(),
-        log_warnings: Vec::new(),
-        warning_summary: Vec::new(),
-        environment_errors: Vec::new(),
-        exit_outcome: ExitOutcome::Clean,
-        strict: matches!(output_mode, OutputMode::Strict),
+        error_count: counts.0,
+        warning_count: counts.1,
+        stdout_groups: build_stdout_groups(&findings, &errors, output_mode),
+        log_warnings: if strict { Vec::new() } else { warnings.clone() },
+        warning_summary: summarize_warnings(&warnings),
+        environment_errors,
+        exit_outcome,
+        strict,
     }
 }
 
-pub fn format_warning_log(_meta: &WarningLogMeta, _warnings: &[Finding]) -> WarningLogEntry {
-    WarningLogEntry {
-        file_name: String::new(),
-        content: String::new(),
-    }
+pub fn format_warning_log(meta: &WarningLogMeta, warnings: &[Finding]) -> WarningLogEntry {
+    let file_name = format!("{}-{}-{}.log", meta.timestamp, meta.pid, meta.seq);
+    let lines: Vec<String> = warnings.iter().map(format_warning_line).collect();
+    let content = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    };
+    WarningLogEntry { file_name, content }
 }
 
 pub fn select_logs_to_prune(
-    _candidates: &[LogCandidate],
-    _now_epoch_secs: u64,
-    _retention_secs: u64,
+    candidates: &[LogCandidate],
+    now_epoch_secs: u64,
+    retention_secs: u64,
 ) -> PrunePlan {
-    PrunePlan {
-        remove: Vec::new(),
-        keep: Vec::new(),
+    let mut remove = Vec::new();
+    let mut keep = Vec::new();
+    for candidate in candidates {
+        let age = now_epoch_secs.saturating_sub(candidate.modified_epoch_secs);
+        if age > retention_secs {
+            remove.push(candidate.file_name.clone());
+        } else {
+            keep.push(candidate.file_name.clone());
+        }
+    }
+    PrunePlan { remove, keep }
+}
+
+fn partition_outcomes(outcomes: &[ToolOutcome]) -> (Vec<Finding>, Vec<String>) {
+    let mut findings = Vec::new();
+    let mut errors = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            ToolOutcome::Findings(items) => findings.extend(items.iter().cloned()),
+            ToolOutcome::EnvironmentError { tool, message } => {
+                errors.push(format!("{tool}: {message}"));
+            }
+        }
+    }
+    (findings, errors)
+}
+
+fn partition_severity(findings: &[Finding]) -> (Vec<Finding>, Vec<Finding>) {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for finding in findings {
+        match finding.severity {
+            Severity::Error => errors.push(finding.clone()),
+            Severity::Warning => warnings.push(finding.clone()),
+        }
+    }
+    warnings.sort_by(compare_findings);
+    (errors, warnings)
+}
+
+fn build_stdout_groups(
+    all_findings: &[Finding],
+    errors: &[Finding],
+    output_mode: OutputMode,
+) -> Vec<FileGroup> {
+    let source = match output_mode {
+        OutputMode::Default => errors,
+        OutputMode::Strict => all_findings,
+    };
+    group_by_file(source)
+}
+
+fn group_by_file(findings: &[Finding]) -> Vec<FileGroup> {
+    let mut map: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for finding in findings {
+        map.entry(finding.location.path().to_owned())
+            .or_default()
+            .push(finding.clone());
+    }
+    map.into_iter()
+        .map(|(file, mut items)| {
+            items.sort_by(compare_findings);
+            FileGroup {
+                file,
+                findings: items,
+            }
+        })
+        .collect()
+}
+
+fn compare_findings(left: &Finding, right: &Finding) -> Ordering {
+    let line_ord = left
+        .location
+        .line()
+        .unwrap_or(0)
+        .cmp(&right.location.line().unwrap_or(0));
+    let sev_ord = severity_rank(left.severity).cmp(&severity_rank(right.severity));
+    line_ord
+        .then(sev_ord)
+        .then_with(|| left.rule.cmp(&right.rule))
+        .then_with(|| left.message.cmp(&right.message))
+}
+
+fn severity_rank(severity: Severity) -> u8 {
+    match severity {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+    }
+}
+
+fn summarize_warnings(warnings: &[Finding]) -> WarningSummary {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for warning in warnings {
+        *counts.entry(warning.rule.clone()).or_insert(0) += 1;
+    }
+    let mut summary: WarningSummary = counts.into_iter().collect();
+    summary.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    summary
+}
+
+fn resolve_exit_outcome(
+    env_errors: &[String],
+    counts: (usize, usize),
+    output_mode: OutputMode,
+) -> ExitOutcome {
+    if !env_errors.is_empty() {
+        return ExitOutcome::EnvironmentError;
+    }
+    let (error_count, warning_count) = counts;
+    let strict_warning = matches!(output_mode, OutputMode::Strict) && warning_count > 0;
+    if error_count > 0 || strict_warning {
+        ExitOutcome::CheckFailure
+    } else {
+        ExitOutcome::Clean
+    }
+}
+
+fn format_warning_line(finding: &Finding) -> String {
+    let path = finding.location.path();
+    match finding.location.line() {
+        Some(line) => format!(
+            "{path}:{line} [{}/{}] {}",
+            finding.tool, finding.rule, finding.message
+        ),
+        None => format!(
+            "{path} [{}/{}] {}",
+            finding.tool, finding.rule, finding.message
+        ),
     }
 }
 
