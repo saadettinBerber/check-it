@@ -11,6 +11,8 @@ pub enum GitError {
     NotARepository { path: PathBuf },
     #[error("invalid git revision: {rev}")]
     InvalidRevision { rev: String },
+    #[error("no default base branch found (tried origin/HEAD, main, master)")]
+    NoBaseBranch,
     #[error("invalid unified diff: {message}")]
     InvalidDiff { message: String },
     #[error("git command failed ({command}): {message}")]

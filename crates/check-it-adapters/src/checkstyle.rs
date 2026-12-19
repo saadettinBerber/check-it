@@ -11,16 +11,16 @@ use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 
 use crate::context::{
     AdapterContext, JarLookup, apply_step_env, concise_failure_message, env_error,
-    legacy_java_check_dir, relative_to_workspace, resolve_tool_jar, write_file_idempotent_atomic,
+    legacy_java_check_dir, relative_to_workspace, resolve_check_it_dir, resolve_tool_jar,
+    write_file_idempotent_atomic,
 };
 use crate::java_ast::{
     AstRequest, MethodRange, filter_changed_ranges, is_java_source, is_java_test_source,
     run_checkstyle_ast_in,
 };
+use crate::tool_catalog::CHECKSTYLE_JAR;
 
 const TOOL_NAME: &str = "checkstyle";
-const CHECKSTYLE_ENV_KEY: &str = "CHECKSTYLE_JAR";
-const CHECKSTYLE_JAR_NAME: &str = "checkstyle-14.4.0-all.jar";
 const DEFAULT_RULE: &str = "checkstyle";
 const STATEMENT_COUNT_ID: &str = r#"value="statementCountError"/>"#;
 const MAX_PROPERTY_PREFIX: &str = r#"<property name="max" value=""#;
@@ -88,13 +88,16 @@ pub(crate) fn resolve_checkstyle_jar(
     let legacy_dir = legacy_java_check_dir();
     let lookup = JarLookup {
         step_env,
-        env_key: CHECKSTYLE_ENV_KEY,
-        jar_name: CHECKSTYLE_JAR_NAME,
+        env_key: CHECKSTYLE_JAR.env_key,
+        jar_name: CHECKSTYLE_JAR.file_name,
         data_dir: &ctx.data_dir,
         legacy_dir: legacy_dir.as_deref(),
     };
     resolve_tool_jar(&lookup).ok_or_else(|| {
-        format!("missing Checkstyle JAR ({CHECKSTYLE_JAR_NAME}); set {CHECKSTYLE_ENV_KEY}")
+        format!(
+            "missing Checkstyle JAR ({}); set {}",
+            CHECKSTYLE_JAR.file_name, CHECKSTYLE_JAR.env_key
+        )
     })
 }
 
@@ -164,7 +167,7 @@ fn split_java_sources(scope: Option<&DiffScope>) -> JavaSourceSplit {
 }
 
 fn write_configs(ctx: &AdapterContext) -> Result<ConfigPaths, String> {
-    let dir = config_output_dir(ctx);
+    let dir = resolve_check_it_dir(ctx);
     let main_content = apply_max_body(EMBEDDED_MAIN_XML, ctx.max_body)?;
     let props_content = format_properties(&ctx.workspace_root);
     Ok(ConfigPaths {
@@ -176,14 +179,6 @@ fn write_configs(ctx: &AdapterContext) -> Result<ConfigPaths, String> {
 
 fn write_config_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf, String> {
     write_file_idempotent_atomic(dir, name, content.as_bytes()).map_err(|err| err.to_string())
-}
-
-fn config_output_dir(ctx: &AdapterContext) -> PathBuf {
-    ctx.target_dir
-        .as_deref()
-        .or(ctx.git_dir.as_deref())
-        .unwrap_or(&ctx.temp_dir)
-        .join("check-it")
 }
 
 fn apply_max_body(xml: &str, max_body: Option<NonZeroUsize>) -> Result<String, String> {

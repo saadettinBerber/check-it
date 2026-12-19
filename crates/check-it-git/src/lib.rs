@@ -6,4 +6,4 @@ mod inspector;
 
 pub use diff::parse_unified_diff_hunks;
 pub use error::GitError;
-pub use inspector::{GitInspector, GitRepoInfo};
+pub use inspector::{BaseBranch, GitInspector, GitRepoInfo};

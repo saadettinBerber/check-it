@@ -3,9 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::context::{AdapterContext, AdapterError, io_error, write_file_idempotent_atomic};
+use crate::context::{
+    AdapterContext, AdapterError, io_error, resolve_check_it_dir, write_file_idempotent_atomic,
+};
 
-const CHECK_IT_SUBDIR: &str = "check-it";
 const CLIPPY_TOML: &str = "clippy.toml";
 const HIDDEN_CLIPPY_TOML: &str = ".clippy.toml";
 
@@ -23,13 +24,7 @@ allow-dbg-in-tests = true
 
 /// Picks the preferred `check-it` config directory following the fallback chain.
 pub fn resolve_clippy_conf_dir(ctx: &AdapterContext) -> PathBuf {
-    if let Some(dir) = ctx.target_dir.as_deref().filter(|path| path.is_dir()) {
-        return dir.join(CHECK_IT_SUBDIR);
-    }
-    if let Some(dir) = ctx.git_dir.as_deref().filter(|path| path.is_dir()) {
-        return dir.join(CHECK_IT_SUBDIR);
-    }
-    ctx.temp_dir.join(CHECK_IT_SUBDIR)
+    resolve_check_it_dir(ctx)
 }
 
 /// Merges embedded defaults with an optional project `clippy.toml` and writes atomically.

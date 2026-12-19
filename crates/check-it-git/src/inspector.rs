@@ -12,12 +12,20 @@ use crate::diff::{parse_unified_diff_hunks, strip_cr};
 use crate::error::GitError;
 
 static SYSTEM_RUNNER: SystemCommandRunner = SystemCommandRunner;
+const DEFAULT_BASE_REFS: [&str; 3] = ["origin/HEAD", "main", "master"];
 
 /// Normalized root and metadata directories for a Git working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRepoInfo {
     pub worktree_root: PathBuf,
     pub git_dir: PathBuf,
+}
+
+/// Resolved base branch reference and its merge-base commit SHA with `HEAD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseBranch {
+    pub reference: String,
+    pub sha: String,
 }
 
 /// Inspects Git repositories through an injected `CommandRunner`.
@@ -57,10 +65,16 @@ impl<'a> GitInspector<'a> {
 
     fn tracked_scope_since(&self, root: &Path, since: &str) -> Result<DiffScope, GitError> {
         if self.has_commit(root, since)? {
-            let diff_out = self.run_git(
-                root,
-                &["diff", "-U0", "--relative", "--diff-filter=d", since, "--"],
-            )?;
+            let args = [
+                "diff",
+                "-U0",
+                "--relative",
+                "--no-renames",
+                "--diff-filter=d",
+                since,
+                "--",
+            ];
+            let diff_out = self.run_git(root, &args)?;
             return build_tracked_scope(&diff_out);
         }
         if since == "HEAD" {
@@ -89,6 +103,49 @@ impl<'a> GitInspector<'a> {
     pub fn merge_base(&self, root: &Path, base_ref: &str) -> Result<String, GitError> {
         let out = self.run_git(root, &["merge-base", "HEAD", base_ref])?;
         Ok(out.trim().to_owned())
+    }
+
+    /// Resolves `explicit` or auto-detects `origin/HEAD`, `main`, or `master`.
+    pub fn resolve_base_branch(
+        &self,
+        root: &Path,
+        explicit: Option<&str>,
+    ) -> Result<BaseBranch, GitError> {
+        if !self.has_commit(root, "HEAD")? {
+            return Err(GitError::InvalidRevision {
+                rev: "HEAD".to_owned(),
+            });
+        }
+        match explicit {
+            Some(reference) => self.resolve_explicit_base(root, reference),
+            None => self.resolve_default_base(root),
+        }
+    }
+
+    fn resolve_explicit_base(&self, root: &Path, reference: &str) -> Result<BaseBranch, GitError> {
+        if !self.has_commit(root, reference)? {
+            return Err(GitError::InvalidRevision {
+                rev: reference.to_owned(),
+            });
+        }
+        self.build_base_branch(root, reference)
+    }
+
+    fn resolve_default_base(&self, root: &Path) -> Result<BaseBranch, GitError> {
+        for reference in DEFAULT_BASE_REFS {
+            if self.has_commit(root, reference)? {
+                return self.build_base_branch(root, reference);
+            }
+        }
+        Err(GitError::NoBaseBranch)
+    }
+
+    fn build_base_branch(&self, root: &Path, reference: &str) -> Result<BaseBranch, GitError> {
+        let sha = self.merge_base(root, reference)?;
+        Ok(BaseBranch {
+            reference: reference.to_owned(),
+            sha,
+        })
     }
 
     fn run_git_raw(&self, cwd: &Path, args: &[&str]) -> Result<CommandOutput, GitError> {

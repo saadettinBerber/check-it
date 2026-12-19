@@ -39,8 +39,10 @@ fn setup_jar_and_ctx(tmp: &TempDir, scope: DiffScope) -> (PathBuf, AdapterContex
     let jar = tmp.path().join("checkstyle.jar");
     fs::write(&jar, b"jar").expect("write jar");
     let mut ctx = AdapterContext::new(root, tmp.path().join("tmp"), tmp.path().join("data"));
+    let target_dir = tmp.path().join("target");
+    fs::create_dir_all(&target_dir).expect("create target dir");
     ctx.diff_scope = Some(scope);
-    ctx.target_dir = Some(tmp.path().join("target"));
+    ctx.target_dir = Some(target_dir);
     (jar, ctx)
 }
 

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN_CORE_TOKENS: [&str; 14] = [
+const FORBIDDEN_CORE_TOKENS: [&str; 17] = [
     "std::fs",
     "std::process",
     "std::env",
@@ -13,6 +13,9 @@ const FORBIDDEN_CORE_TOKENS: [&str; 14] = [
     "checkstyle",
     "google-java-format",
     "law-of-demeter",
+    "cargo-mutants",
+    "error-prone",
+    "pitest",
     "macos",
     "windows",
     "linux",

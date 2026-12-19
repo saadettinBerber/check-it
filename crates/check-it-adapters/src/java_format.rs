@@ -14,10 +14,9 @@ use crate::context::{
     legacy_java_check_dir, resolve_tool_jar,
 };
 use crate::java_ast::is_java_source;
+use crate::tool_catalog::GOOGLE_JAVA_FORMAT_JAR;
 
 const TOOL_NAME: &str = "google-java-format";
-const JAR_ENV_KEY: &str = "GOOGLE_JAVA_FORMAT_JAR";
-const JAR_NAME: &str = "google-java-format-2.0.0-all-deps.jar";
 const JAVAC_EXPORTS: &[&str] = &["api", "code", "file", "parser", "tree", "util"];
 const FORMAT_RULE: &str = "format";
 const FORMAT_HINT: &str = "check-it --format";
@@ -169,8 +168,8 @@ fn find_formatter_jar(step: &StepSpec, data_dir: &Path) -> Option<PathBuf> {
     let legacy_dir = legacy_java_check_dir();
     let lookup = JarLookup {
         step_env: &step.env,
-        env_key: JAR_ENV_KEY,
-        jar_name: JAR_NAME,
+        env_key: GOOGLE_JAVA_FORMAT_JAR.env_key,
+        jar_name: GOOGLE_JAVA_FORMAT_JAR.file_name,
         data_dir,
         legacy_dir: legacy_dir.as_deref(),
     };
@@ -179,7 +178,9 @@ fn find_formatter_jar(step: &StepSpec, data_dir: &Path) -> Option<PathBuf> {
 
 fn missing_jar_message(data_dir: &Path) -> String {
     format!(
-        "missing {JAR_NAME}; set {JAR_ENV_KEY} or place it in {}",
+        "missing {}; set {} or place it in {}",
+        GOOGLE_JAVA_FORMAT_JAR.file_name,
+        GOOGLE_JAVA_FORMAT_JAR.env_key,
         data_dir.display()
     )
 }

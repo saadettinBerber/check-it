@@ -202,23 +202,8 @@ fn outside_git_repo_returns_not_a_repository_error() {
 
 #[test]
 fn resolves_explicit_base_branch_merge_base() {
-    let temp = TempDir::new().expect("tempdir");
-    init_repo(temp.path());
-    let base_sha = commit_file(temp.path(), "base.txt", "base\n");
-    run_git(temp.path(), &["checkout", "-b", "topic"]);
-    commit_file(temp.path(), "topic.txt", "topic\n");
-
-    let resolved = inspector()
-        .resolve_base_branch(temp.path(), Some("main"))
-        .expect("explicit base branch resolves");
-
-    assert_eq!(
-        resolved,
-        BaseBranch {
-            reference: "main".to_owned(),
-            sha: base_sha,
-        }
-    );
+    let (temp, base_sha) = init_topic_repo();
+    assert_resolved_base(temp.path(), Some("main"), ("main", &base_sha));
     let err = inspector()
         .resolve_base_branch(temp.path(), Some("missing-branch"))
         .expect_err("invalid explicit branch fails");
@@ -235,32 +220,13 @@ fn resolves_explicit_base_branch_merge_base() {
 
 #[test]
 fn auto_detects_default_base_branch_or_returns_no_base_branch() {
-    let temp = TempDir::new().expect("tempdir");
-    init_repo(temp.path());
-    let base_sha = commit_file(temp.path(), "base.txt", "base\n");
-    run_git(temp.path(), &["checkout", "-b", "topic"]);
-    commit_file(temp.path(), "topic.txt", "topic\n");
-    assert_resolved_default(temp.path(), "main", &base_sha);
+    let (temp, base_sha) = init_topic_repo();
+    assert_resolved_base(temp.path(), None, ("main", &base_sha));
     run_git(temp.path(), &["branch", "-m", "main", "master"]);
-    assert_resolved_default(temp.path(), "master", &base_sha);
-    run_git(
-        temp.path(),
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
-    run_git(
-        temp.path(),
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-        ],
-    );
-    assert_resolved_default(temp.path(), "origin/HEAD", &base_sha);
-    run_git(
-        temp.path(),
-        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
-    );
-    run_git(temp.path(), &["branch", "-D", "master"]);
+    assert_resolved_base(temp.path(), None, ("master", &base_sha));
+    set_origin_head(temp.path(), &base_sha);
+    assert_resolved_base(temp.path(), None, ("origin/HEAD", &base_sha));
+    clear_origin_head_and_master(temp.path());
     let err = inspector()
         .resolve_base_branch(temp.path(), None)
         .expect_err("missing default branch fails");
@@ -301,15 +267,40 @@ fn diff_scope_disables_rename_detection() {
     assert_eq!(scope.get("old.rs"), None);
 }
 
-fn assert_resolved_default(root: &Path, expected_ref: &str, expected_sha: &str) {
+fn init_topic_repo() -> (TempDir, String) {
+    let temp = TempDir::new().expect("tempdir");
+    init_repo(temp.path());
+    let base_sha = commit_file(temp.path(), "base.txt", "base\n");
+    run_git(temp.path(), &["checkout", "-b", "topic"]);
+    commit_file(temp.path(), "topic.txt", "topic\n");
+    (temp, base_sha)
+}
+
+fn set_origin_head(root: &Path, sha: &str) {
+    run_git(root, &["update-ref", "refs/remotes/origin/main", sha]);
+    let args = [
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ];
+    run_git(root, &args);
+}
+
+fn clear_origin_head_and_master(root: &Path) {
+    let args = ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"];
+    run_git(root, &args);
+    run_git(root, &["branch", "-D", "master"]);
+}
+
+fn assert_resolved_base(root: &Path, explicit: Option<&str>, expected: (&str, &str)) {
     let resolved = inspector()
-        .resolve_base_branch(root, None)
-        .expect("default base branch resolves");
+        .resolve_base_branch(root, explicit)
+        .expect("base branch resolves");
     assert_eq!(
         resolved,
         BaseBranch {
-            reference: expected_ref.to_owned(),
-            sha: expected_sha.to_owned(),
+            reference: expected.0.to_owned(),
+            sha: expected.1.to_owned(),
         }
     );
 }

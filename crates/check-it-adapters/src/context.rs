@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use check_it_core::{CoreError, DiffScope, FormatMode, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandSpec, normalize_relative_path};
 
+const CHECK_IT_SUBDIR: &str = "check-it";
 const LEGACY_JAVA_CHECK_DIR: &str = ".local/share/java-check";
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -22,6 +23,7 @@ pub struct AdapterContext {
     pub temp_dir: PathBuf,
     pub data_dir: PathBuf,
     pub diff_scope: Option<DiffScope>,
+    pub diff_base: Option<String>,
     pub format_mode: FormatMode,
     pub max_body: Option<NonZeroUsize>,
 }
@@ -36,10 +38,22 @@ impl AdapterContext {
             temp_dir,
             data_dir,
             diff_scope: None,
+            diff_base: None,
             format_mode: FormatMode::CheckOnly,
             max_body: None,
         }
     }
+}
+
+/// Picks the preferred `check-it` artifact directory (`target_dir`, `git_dir`, then `temp_dir`).
+pub fn resolve_check_it_dir(ctx: &AdapterContext) -> PathBuf {
+    if let Some(dir) = ctx.target_dir.as_deref().filter(|path| path.is_dir()) {
+        return dir.join(CHECK_IT_SUBDIR);
+    }
+    if let Some(dir) = ctx.git_dir.as_deref().filter(|path| path.is_dir()) {
+        return dir.join(CHECK_IT_SUBDIR);
+    }
+    ctx.temp_dir.join(CHECK_IT_SUBDIR)
 }
 
 /// Inputs used to locate an external tool JAR across env, data, and legacy directories.

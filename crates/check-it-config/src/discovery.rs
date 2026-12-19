@@ -54,10 +54,14 @@ impl LayerPaths {
 /// Returns the built-in default Rust and Java configuration layer.
 pub fn embedded_default_layer() -> ConfigLayer {
     let rust_flow = rust_check_flow();
+    let rust_final = rust_final_flow();
     let flows = BTreeMap::from([
         ("rust-check".to_owned(), rust_flow.clone()),
         ("java-check".to_owned(), java_check_flow()),
         ("check".to_owned(), rust_flow),
+        ("rust-final".to_owned(), rust_final.clone()),
+        ("java-final".to_owned(), java_final_flow()),
+        ("final".to_owned(), rust_final),
     ]);
     ConfigLayer {
         origin: LayerOrigin::Embedded,
@@ -71,7 +75,7 @@ pub fn embedded_default_layer() -> ConfigLayer {
 /// Loads the embedded default layer followed by discovered global, project, git-dir, and local layers.
 pub fn load_layers(paths: &LayerPaths, os: TargetOs) -> Result<Vec<ConfigLayer>, ConfigError> {
     let mut embedded = embedded_default_layer();
-    select_default_check_flow(&mut embedded, &paths.project_root);
+    select_default_flows(&mut embedded, &paths.project_root);
     let mut layers = vec![embedded];
     for slot in layer_slots(paths) {
         if let Some(layer) = load_optional_layer(slot, os)? {
@@ -165,12 +169,15 @@ fn format_from_path(path: &Path) -> Result<ConfigFormat, ConfigError> {
 }
 
 fn default_steps() -> BTreeMap<String, StepLayer> {
-    let specs: [(&str, &[&str]); 5] = [
+    let specs: [(&str, &[&str]); 8] = [
         ("rustfmt", &["cargo", "rustfmt"]),
         ("clippy", &["cargo", "cargo-clippy"]),
         ("google-java-format", &["java"]),
         ("checkstyle", &["java"]),
         ("law-of-demeter", &[]),
+        ("cargo-mutants", &["cargo", "cargo-mutants", "git"]),
+        ("pit", &["mvn"]),
+        ("error-prone", &["java", "javac", "mvn"]),
     ];
     specs
         .into_iter()
@@ -209,6 +216,14 @@ fn java_check_flow() -> FlowSpec {
     parallel_diff_flow(&["google-java-format", "checkstyle", "law-of-demeter"])
 }
 
+fn rust_final_flow() -> FlowSpec {
+    serial_diff_flow(&["cargo-mutants"])
+}
+
+fn java_final_flow() -> FlowSpec {
+    serial_diff_flow(&["pit", "error-prone"])
+}
+
 fn parallel_diff_flow(steps: &[&str]) -> FlowSpec {
     FlowSpec {
         groups: vec![FlowGroup::Parallel(
@@ -218,9 +233,19 @@ fn parallel_diff_flow(steps: &[&str]) -> FlowSpec {
     }
 }
 
-fn select_default_check_flow(embedded: &mut ConfigLayer, project_root: &Path) {
+fn serial_diff_flow(steps: &[&str]) -> FlowSpec {
+    FlowSpec {
+        groups: vec![FlowGroup::Serial(
+            steps.iter().map(|item| (*item).to_owned()).collect(),
+        )],
+        diff_scoped: true,
+    }
+}
+
+fn select_default_flows(embedded: &mut ConfigLayer, project_root: &Path) {
     if !project_root.join(RUST_MARKER).exists() && has_java_marker(project_root) {
         embedded.flows.insert("check".to_owned(), java_check_flow());
+        embedded.flows.insert("final".to_owned(), java_final_flow());
     }
 }
 
