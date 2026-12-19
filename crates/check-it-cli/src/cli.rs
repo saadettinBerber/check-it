@@ -108,7 +108,9 @@ fn into_request(raw: RawCli) -> CliRequest {
 
 #[cfg(test)]
 mod tests {
-    use check_it_core::{OutputMode, ScopeMode};
+    use std::num::NonZeroUsize;
+
+    use check_it_core::{FormatMode, OutputMode, ScopeMode};
 
     use super::parse_args;
 
@@ -119,6 +121,30 @@ mod tests {
         assert_eq!(req.scope_mode, ScopeMode::ChangedLines);
         assert_eq!(req.since, "HEAD");
         assert_eq!(req.output_mode, OutputMode::Default);
+        assert_eq!(req.format_mode, FormatMode::CheckOnly);
+        assert_eq!(req.max_body, None);
+    }
+
+    #[test]
+    fn parses_format_and_max_body_flags() {
+        let top = parse_args(["check-it", "--format", "--max-body", "12"]).expect("top-level");
+        assert_eq!(top.format_mode, FormatMode::Apply);
+        assert_eq!(top.max_body, NonZeroUsize::new(12));
+
+        let sub =
+            parse_args(["check-it", "check", "--format", "--max-body", "8"]).expect("subcommand");
+        assert_eq!(sub.flow_name, "check");
+        assert_eq!(sub.format_mode, FormatMode::Apply);
+        assert_eq!(sub.max_body, NonZeroUsize::new(8));
+    }
+
+    #[test]
+    fn rejects_zero_max_body_with_exit_code_two() {
+        let zero = parse_args(["check-it", "--max-body", "0"]).expect_err("zero fails");
+        assert_eq!(zero.exit_code(), 2);
+
+        let neg = parse_args(["check-it", "--max-body", "-1"]).expect_err("negative fails");
+        assert_eq!(neg.exit_code(), 2);
     }
 
     #[test]
