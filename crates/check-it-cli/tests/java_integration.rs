@@ -292,6 +292,161 @@ fn run_format_check(env: &JavaTestEnv, fmt_file: &Path, cs_out: &Path) -> Output
         .expect("run --format")
 }
 
+fn list_log_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("log"))
+        .collect()
+}
+
+fn edit_alpha_method(env: &JavaTestEnv) {
+    env.write_repo_file(JAVA_REL, &BASE_JAVA.replace("int a = 1;", "int a = 9;"));
+}
+
+fn edit_beta_method(env: &JavaTestEnv) {
+    env.write_repo_file(JAVA_REL, &BASE_JAVA.replace("int b = 2;", "int b = 9;"));
+}
+
+fn run_shadowing_and_lod(env: &JavaTestEnv) -> Output {
+    let cs = format!(
+        "[ERROR] {JAVA_REL}:4: too many statements [statementCountError]\n\
+         [WARN] {JAVA_REL}:4: too long [methodLengthWarning]\n\
+         [WARN] {JAVA_REL}:5: naming hint [styleHint]\n"
+    );
+    let lod = format!("{JAVA_REL}:4  OrderService  alpha  Violation: chained a().b().c()\n");
+    let cs_out = env.write_fixture("cs-shadow.txt", &cs);
+    let lod_out = env.write_fixture("lod.txt", &lod);
+    env.command()
+        .args(["check"])
+        .env("STUB_CS_OUT_FILE", &cs_out)
+        .env("STUB_CS_EXIT", "1")
+        .env("STUB_LOD_OUT_FILE", &lod_out)
+        .env("STUB_LOD_EXIT", "1")
+        .output()
+        .expect("run shadowing and lod check")
+}
+
+#[test]
+fn runs_java_check_flow_with_shadowing_and_lod_findings() {
+    let env = ready_maven_env();
+    edit_alpha_method(&env);
+    let output = run_shadowing_and_lod(&env);
+    let out = stdout_str(&output);
+    let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    assert!(out.contains("1 files — 2 error(s), 1 warning(s)"), "{out}");
+    assert!(out.contains("statementCountError") && out.contains("law-of-demeter"));
+    assert!(!out.contains("methodLengthWarning") && !out.contains("[styleHint]"));
+    assert_eq!(logs.len(), 1, "expected 1 warning log: {logs:?}");
+    let log_text = fs::read_to_string(&logs[0]).expect("read warning log");
+    assert!(log_text.contains("styleHint") && !log_text.contains("methodLengthWarning"));
+}
+
+fn run_with_cs_warning(env: &JavaTestEnv, args: &[&str]) -> Output {
+    let cs_out = env.write_fixture(
+        "cs-warn.txt",
+        &format!("[WARN] {JAVA_REL}:4: style hint [styleWarn]\n"),
+    );
+    env.command()
+        .args(args)
+        .env("STUB_CS_OUT_FILE", &cs_out)
+        .output()
+        .expect("run warning check")
+}
+
+#[test]
+fn java_check_clean_exits_zero_and_strict_prints_warnings_without_log() {
+    let env = ready_maven_env();
+    edit_alpha_method(&env);
+    let log_dir = env.repo.join("target/check-it-warnings");
+    let strict = run_with_cs_warning(&env, &["check", "--strict"]);
+    let strict_out = stdout_str(&strict);
+    assert_eq!(strict.status.code(), Some(1), "{}", stderr_str(&strict));
+    assert!(strict_out.contains("WARNING [styleWarn]") && !strict_out.contains("warnings:"));
+    assert!(list_log_files(&log_dir).is_empty());
+
+    let default = run_with_cs_warning(&env, &["check"]);
+    assert_eq!(default.status.code(), Some(0), "{}", stderr_str(&default));
+    assert!(stdout_str(&default).contains("warnings: styleWarn(1) -> "));
+    assert_eq!(list_log_files(&log_dir).len(), 1);
+}
+
+fn run_capturing_xml(env: &JavaTestEnv, args: &[&str], xml_out: &Path) -> Output {
+    env.command()
+        .args(args)
+        .env("STUB_CS_CAPTURE_XML", xml_out)
+        .output()
+        .expect("run check capturing xml")
+}
+
+fn assert_xml_max_body(xml_path: &Path, limit: &str) {
+    let xml = fs::read_to_string(xml_path).expect("read captured checkstyle xml");
+    let expected_attr = format!(r#"value="{limit}""#);
+    let expected_msg = format!("more than {limit} statements");
+    assert!(
+        xml.contains(&expected_attr) && xml.contains(&expected_msg),
+        "{xml}"
+    );
+}
+
+#[test]
+fn passes_max_body_and_class_flags_to_java_checks() {
+    let env = ready_maven_env();
+    edit_beta_method(&env);
+    let xml = env.temp_dir.join("captured-checkstyle.xml");
+    let scoped = run_capturing_xml(&env, &["check", "--max-body", "12"], &xml);
+    assert_eq!(scoped.status.code(), Some(0), "{}", stderr_str(&scoped));
+    assert_xml_max_body(&xml, "12");
+    assert!(env.calls().contains("--only com.example.OrderService#beta"));
+    assert!(!env.calls().contains("OrderService#alpha"));
+
+    fs::remove_file(&env.call_log).expect("clear call log");
+    let whole = run_capturing_xml(&env, &["check", "--class", "--max-body", "9"], &xml);
+    assert_eq!(whole.status.code(), Some(0), "{}", stderr_str(&whole));
+    assert_xml_max_body(&xml, "9");
+    let expected_lod = "law-of-demeter --only com.example.OrderService\n";
+    assert!(env.calls().contains(expected_lod), "{}", env.calls());
+}
+
+#[test]
+fn missing_java_jar_writes_stderr_and_exits_two() {
+    let env = JavaTestEnv::new();
+    env.init_maven_repo();
+    edit_alpha_method(&env);
+
+    let output = env.command().args(["check"]).output().expect("run check");
+
+    let err = stderr_str(&output);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout_str(&output), "");
+    assert!(err.contains(FMT_JAR) || err.contains(CS_JAR), "{err}");
+}
+
+#[test]
+fn java_check_without_format_leaves_git_status_clean() {
+    let env = ready_maven_env();
+    edit_alpha_method(&env);
+    env.git(&["add", JAVA_REL]);
+    env.git(&["commit", "-m", "feat: update alpha"]);
+    let bad_fmt = env.write_fixture("bad.java", &BASE_JAVA.replace("int a = 1;", "int a=9;"));
+    let output = env
+        .command()
+        .args(["check", "--since", "HEAD~1"])
+        .env("STUB_FMT_STDOUT_FILE", &bad_fmt)
+        .output()
+        .expect("run check without --format");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
+    assert!(stdout_str(&output).contains("check-it --format"));
+    assert_eq!(stderr_str(&output), "");
+    assert!(!env.calls().contains("--replace"));
+    assert_eq!(env.git(&["status", "--porcelain"]), "");
+}
+
 #[test]
 fn format_failure_exits_two_without_running_checks() {
     let env = ready_maven_env();
