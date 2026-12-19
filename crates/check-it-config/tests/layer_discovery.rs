@@ -49,6 +49,7 @@ impl TempLayerFixture {
         let dirs = PlatformDirs {
             os: TargetOs::MacOs,
             config_dir: global_dir,
+            data_dir: base.join("data"),
             temp_dir: base.join("tmp"),
         };
         let repo = RepoPaths {

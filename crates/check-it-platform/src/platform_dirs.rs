@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 const APP_DIR_NAME: &str = "check-it";
 const WARNING_DIR_NAME: &str = "check-it-warnings";
 const CONFIG_DIR_ENV: &str = "CHECK_IT_CONFIG_DIR";
+const DATA_DIR_ENV: &str = "CHECK_IT_DATA_DIR";
 const TEMP_DIR_ENV: &str = "CHECK_IT_TEMP_DIR";
 
 /// Supported host and target operating system families.
@@ -47,6 +48,7 @@ impl TargetOs {
 pub struct PlatformDirInputs {
     pub home: PathBuf,
     pub config_base: Option<PathBuf>,
+    pub data_base: Option<PathBuf>,
     pub temp_base: Option<PathBuf>,
 }
 
@@ -54,14 +56,16 @@ pub struct PlatformDirInputs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlatformDirOverrides {
     pub config_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub temp_dir: Option<PathBuf>,
 }
 
-/// Resolved configuration and warning-log temporary directories for a target OS.
+/// Resolved configuration, data, and warning-log temporary directories for a target OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformDirs {
     pub os: TargetOs,
     pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
     pub temp_dir: PathBuf,
 }
 
@@ -71,16 +75,18 @@ impl PlatformDirs {
         let inputs = PlatformDirInputs {
             home: dirs::home_dir().unwrap_or_else(std::env::temp_dir),
             config_base: dirs::config_dir(),
+            data_base: dirs::data_local_dir(),
             temp_base: Some(std::env::temp_dir()),
         };
         let overrides = PlatformDirOverrides {
             config_dir: std::env::var_os(CONFIG_DIR_ENV).map(PathBuf::from),
+            data_dir: std::env::var_os(DATA_DIR_ENV).map(PathBuf::from),
             temp_dir: std::env::var_os(TEMP_DIR_ENV).map(PathBuf::from),
         };
         Self::for_os_with_overrides(TargetOs::current(), &inputs, &overrides)
     }
 
-    /// Resolves `config_dir` and `temp_dir` for `os`, applying non-blank overrides.
+    /// Resolves `config_dir`, `data_dir`, and `temp_dir` for `os`, applying non-blank overrides.
     pub fn for_os_with_overrides(
         os: TargetOs,
         inputs: &PlatformDirInputs,
@@ -88,11 +94,14 @@ impl PlatformDirs {
     ) -> Self {
         let config_dir = non_empty_path(overrides.config_dir.as_deref())
             .unwrap_or_else(|| default_config_dir(os, inputs));
+        let data_dir = non_empty_path(overrides.data_dir.as_deref())
+            .unwrap_or_else(|| default_data_dir(os, inputs));
         let temp_dir = non_empty_path(overrides.temp_dir.as_deref())
             .unwrap_or_else(|| default_temp_dir(inputs));
         Self {
             os,
             config_dir,
+            data_dir,
             temp_dir,
         }
     }
@@ -104,11 +113,25 @@ fn default_config_dir(os: TargetOs, inputs: &PlatformDirInputs) -> PathBuf {
     base.join(APP_DIR_NAME)
 }
 
+fn default_data_dir(os: TargetOs, inputs: &PlatformDirInputs) -> PathBuf {
+    let base = non_empty_path(inputs.data_base.as_deref())
+        .unwrap_or_else(|| fallback_data_base(os, &inputs.home));
+    base.join(APP_DIR_NAME)
+}
+
 fn fallback_config_base(os: TargetOs, home: &Path) -> PathBuf {
     match os {
         TargetOs::MacOs => home.join("Library").join("Application Support"),
         TargetOs::Linux => home.join(".config"),
         TargetOs::Windows => home.join("AppData").join("Roaming"),
+    }
+}
+
+fn fallback_data_base(os: TargetOs, home: &Path) -> PathBuf {
+    match os {
+        TargetOs::MacOs => home.join("Library").join("Application Support"),
+        TargetOs::Linux => home.join(".local").join("share"),
+        TargetOs::Windows => home.join("AppData").join("Local"),
     }
 }
 
