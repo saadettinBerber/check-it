@@ -1,0 +1,177 @@
+use std::path::Path;
+
+use check_it_config::{LayerPaths, RepoPaths, load_layers};
+use check_it_core::{
+    ConfigLayer, EnvPatch, FlowGroup, FlowSpec, LayerOrigin, StepKind, merge_layers,
+};
+use check_it_platform::{PlatformDirs, TargetOs};
+use tempfile::TempDir;
+
+const GLOBAL_OS_OVERRIDE_YAML: &str = r#"
+schema_version: 1
+steps:
+  clippy:
+    timeout_secs: 30
+    env:
+      MODE: "global-base"
+      KEEP: "global"
+    os:
+      macos:
+        timeout_secs: 45
+        env:
+          MODE: "global-macos"
+          MAC_ONLY: "yes"
+      windows:
+        timeout_secs: 99
+"#;
+
+const LOCAL_BASE_OVERRIDE_YAML: &str = r#"
+schema_version: 1
+steps:
+  clippy:
+    timeout_secs: 15
+    env:
+      MODE: "local-base"
+"#;
+
+struct TempLayerFixture {
+    _root: TempDir,
+    paths: LayerPaths,
+}
+
+impl TempLayerFixture {
+    fn new() -> Self {
+        let root = TempDir::new().expect("temp dir should be created");
+        let base = root.path();
+        let (global_dir, project_root) = (base.join("global"), base.join("project"));
+        let (git_dir, worktree_root) = (base.join("git"), base.join("worktree"));
+        create_dirs(&[&global_dir, &project_root, &git_dir, &worktree_root]);
+        let dirs = PlatformDirs {
+            os: TargetOs::MacOs,
+            config_dir: global_dir,
+            temp_dir: base.join("tmp"),
+        };
+        let repo = RepoPaths {
+            project_root,
+            git_dir: Some(git_dir),
+            worktree_root: Some(worktree_root),
+        };
+        Self {
+            _root: root,
+            paths: LayerPaths::from_platform(&dirs, repo),
+        }
+    }
+
+    fn write(&self, slot: LayerFile<'_>, content: &str) {
+        let target = match slot {
+            LayerFile::Global(name) => self.paths.global_dir.join(name),
+            LayerFile::Project(name) => self.paths.project_root.join(name),
+            LayerFile::GitDir(name) => self.paths.git_dir.as_ref().expect("git dir").join(name),
+            LayerFile::Local(name) => self
+                .paths
+                .worktree_root
+                .as_ref()
+                .expect("worktree root")
+                .join(name),
+        };
+        std::fs::write(&target, content).expect("fixture file should be written");
+    }
+}
+
+enum LayerFile<'a> {
+    Global(&'a str),
+    Project(&'a str),
+    GitDir(&'a str),
+    Local(&'a str),
+}
+
+fn create_dirs(dirs: &[&Path]) {
+    for dir in dirs {
+        std::fs::create_dir_all(dir).expect("layer dir should be created");
+    }
+}
+
+#[test]
+fn discovers_layers_in_global_project_git_dir_local_order() {
+    let fixture = TempLayerFixture::new();
+    fixture.write(LayerFile::Global("config.yaml"), "schema_version: 1\n");
+    fixture.write(LayerFile::Project(".check-it.yml"), "schema_version: 1\n");
+    fixture.write(
+        LayerFile::GitDir("check-it.json"),
+        r#"{"schema_version": 1}"#,
+    );
+    fixture.write(
+        LayerFile::Local(".check-it.local.yaml"),
+        "schema_version: 1\n",
+    );
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    let origins: Vec<LayerOrigin> = layers.iter().map(|layer| layer.origin).collect();
+    assert_eq!(origins, expected_order());
+    assert_embedded_defaults(&layers[0]);
+}
+
+fn expected_order() -> Vec<LayerOrigin> {
+    vec![
+        LayerOrigin::Embedded,
+        LayerOrigin::Global,
+        LayerOrigin::Project,
+        LayerOrigin::WorktreeGitDir,
+        LayerOrigin::WorktreeLocal,
+    ]
+}
+
+fn assert_embedded_defaults(embedded: &ConfigLayer) {
+    assert_eq!(
+        embedded.flows.get("check"),
+        Some(&FlowSpec {
+            groups: vec![FlowGroup::Parallel(vec![
+                "rustfmt".to_owned(),
+                "clippy".to_owned(),
+            ])],
+            diff_scoped: true,
+        })
+    );
+    assert_eq!(
+        embedded.steps["rustfmt"].kind,
+        Some(StepKind::Builtin {
+            tool: "rustfmt".to_owned()
+        })
+    );
+    assert_eq!(
+        embedded.steps["rustfmt"].requires,
+        Some(vec!["cargo".to_owned(), "rustfmt".to_owned()])
+    );
+}
+
+#[test]
+fn flattens_active_os_block_per_layer_without_overriding_higher_layers() {
+    let fixture = TempLayerFixture::new();
+    fixture.write(LayerFile::Global("config.yaml"), GLOBAL_OS_OVERRIDE_YAML);
+    fixture.write(
+        LayerFile::Local(".check-it.local.yaml"),
+        LOCAL_BASE_OVERRIDE_YAML,
+    );
+    let layers = load_layers(&fixture.paths, TargetOs::MacOs).expect("layers should load");
+    assert_flattened_global_layer(&layers[1]);
+    let merged = merge_layers(&layers).expect("layers should merge cleanly");
+    let clippy = &merged.steps["clippy"];
+    assert_eq!(clippy.timeout_secs, Some(15));
+    assert_eq!(
+        clippy.env.get("MODE").map(String::as_str),
+        Some("local-base")
+    );
+    assert_eq!(clippy.env.get("KEEP").map(String::as_str), Some("global"));
+    assert_eq!(clippy.env.get("MAC_ONLY").map(String::as_str), Some("yes"));
+}
+
+fn assert_flattened_global_layer(global: &ConfigLayer) {
+    assert_eq!(global.steps["clippy"].timeout_secs, Some(45));
+    assert_eq!(
+        global.steps["clippy"].env.get("MODE"),
+        Some(&EnvPatch::Set("global-macos".to_owned()))
+    );
+    assert_eq!(
+        global.steps["clippy"].env.get("MAC_ONLY"),
+        Some(&EnvPatch::Set("yes".to_owned()))
+    );
+}
