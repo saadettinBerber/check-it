@@ -1,6 +1,5 @@
 //! Adapter for `law-of-demeter` Maven classpath preparation and violation parsing.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use check_it_core::{
@@ -13,7 +12,7 @@ use crate::context::{
     AdapterContext, apply_step_env, concise_failure_message, env_error, relative_to_workspace,
 };
 use crate::java_ast::{
-    AstRequest, MethodRange, changed_method_ranges, class_name_from_path, is_java_source,
+    AstRequest, class_name_from_path, dedup_push, filter_changed_ranges, is_java_source,
     is_java_test_source, lod_targets, run_checkstyle_ast_in,
 };
 
@@ -87,7 +86,7 @@ fn resolve_targets(
         return Ok(whole_file_targets(req.main_files));
     }
     let jar_path = resolve_checkstyle_jar(req.ctx, &req.plan_step.step.env)
-        .map_err(|outcome| retag_env_error(outcome, TOOL_NAME))?;
+        .map_err(|msg| env_error(TOOL_NAME, msg))?;
     let ast_req = AstRequest {
         jar_path: &jar_path,
         cwd: Some(&req.ctx.workspace_root),
@@ -100,35 +99,7 @@ fn resolve_targets(
 }
 
 fn whole_file_targets(files: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut targets = Vec::new();
-    for file in files {
-        let name = class_name_from_path(file);
-        if seen.insert(name.clone()) {
-            targets.push(name);
-        }
-    }
-    targets
-}
-
-fn filter_changed_ranges(
-    scope: Option<&DiffScope>,
-    ranges_by_file: BTreeMap<String, Vec<MethodRange>>,
-) -> BTreeMap<String, Vec<MethodRange>> {
-    let mut changed = BTreeMap::new();
-    let Some(scope) = scope else {
-        return changed;
-    };
-    for (file, ranges) in ranges_by_file {
-        let Some(diff) = scope.get(&file) else {
-            continue;
-        };
-        let matched = changed_method_ranges(&ranges, diff);
-        if !matched.is_empty() {
-            changed.insert(file, matched);
-        }
-    }
-    changed
+    dedup_push(files.iter().map(|file| class_name_from_path(file)))
 }
 
 fn ensure_classpath(
@@ -236,11 +207,4 @@ fn split_path_and_line(text: &str) -> Option<(&str, usize)> {
     let (path, line_str) = text.rsplit_once(':')?;
     let line_num = line_str.parse::<usize>().ok().filter(|value| *value > 0)?;
     Some((path, line_num))
-}
-
-fn retag_env_error(outcome: ToolOutcome, tool: &str) -> ToolOutcome {
-    match outcome {
-        ToolOutcome::EnvironmentError { message, .. } => env_error(tool, message),
-        other => other,
-    }
 }

@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use check_it_core::{FileDiff, LineRange, ScopeMode};
+use check_it_core::{DiffScope, FileDiff, LineRange, ScopeMode};
 use check_it_platform::{CommandRunner, CommandSpec, normalize_relative_path};
 
-use crate::context::concise_failure_message;
+use crate::context::{apply_env_map, concise_failure_message};
 
 const MAIN_SOURCE_SEGMENT: &str = "src/main/java/";
 const TEST_SOURCE_SEGMENT: &str = "src/test/java/";
@@ -84,6 +84,26 @@ pub fn changed_method_ranges(ranges: &[MethodRange], file_diff: &FileDiff) -> Ve
             .cloned()
             .collect(),
     }
+}
+
+pub(crate) fn filter_changed_ranges(
+    scope: Option<&DiffScope>,
+    ranges_by_file: BTreeMap<String, Vec<MethodRange>>,
+) -> BTreeMap<String, Vec<MethodRange>> {
+    let mut changed = BTreeMap::new();
+    let Some(scope) = scope else {
+        return changed;
+    };
+    for (file, ranges) in ranges_by_file {
+        let Some(diff) = scope.get(&file) else {
+            continue;
+        };
+        let matched = changed_method_ranges(&ranges, diff);
+        if !matched.is_empty() {
+            changed.insert(file, matched);
+        }
+    }
+    changed
 }
 
 /// Builds deduplicated `law-of-demeter` targets in deterministic order.
@@ -379,7 +399,7 @@ fn overlaps_any(range: &MethodRange, diff_ranges: &[LineRange]) -> bool {
         .any(|diff| range.start <= diff.end() && diff.start() <= range.end)
 }
 
-fn dedup_push(items: impl Iterator<Item = String>) -> Vec<String> {
+pub(crate) fn dedup_push(items: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for item in items {
@@ -400,9 +420,7 @@ fn build_ast_command(request: &AstRequest<'_>, file: &str) -> CommandSpec {
         spec = spec.current_dir(cwd);
     }
     if let Some(step_env) = request.step_env {
-        for (key, value) in step_env {
-            spec = spec.env(key, value);
-        }
+        spec = apply_env_map(spec, step_env);
     }
     spec
 }

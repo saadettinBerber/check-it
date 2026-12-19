@@ -53,7 +53,10 @@ fn group_steps(group: &PlanGroup) -> &[PlanStep] {
 }
 
 fn is_format_builtin(kind: &StepKind) -> bool {
-    matches!(kind, StepKind::Builtin { tool } if tool == "rustfmt" || tool == "google-java-format")
+    matches!(
+        kind,
+        StepKind::Builtin { tool } if matches!(tool.as_str(), "rustfmt" | "google-java-format")
+    )
 }
 
 fn run_serial(
@@ -79,8 +82,8 @@ fn run_parallel(
             .collect();
         handles
             .into_iter()
-            .enumerate()
-            .map(|(idx, handle)| join_worker(handle, &steps[idx].step.id))
+            .zip(steps)
+            .map(|(handle, plan_step)| join_worker(handle, &plan_step.step.id))
             .collect()
     })
 }
@@ -113,20 +116,14 @@ fn execute_step(
 ) -> ToolOutcome {
     let step = &plan_step.step;
     match &step.kind {
-        StepKind::Builtin { tool } if tool == "rustfmt" => run_rustfmt(step, ctx, runner),
-        StepKind::Builtin { tool } if tool == "clippy" => run_clippy(step, ctx, runner),
-        StepKind::Builtin { tool } if tool == "google-java-format" => {
-            run_java_format(plan_step, ctx, runner)
-        }
-        StepKind::Builtin { tool } if tool == "checkstyle" => {
-            run_checkstyle(plan_step, ctx, runner)
-        }
-        StepKind::Builtin { tool } if tool == "law-of-demeter" => {
-            run_law_of_demeter(plan_step, ctx, runner)
-        }
-        StepKind::Builtin { tool } => {
-            env_error(&step.id, format!("unsupported builtin tool: {tool}"))
-        }
+        StepKind::Builtin { tool } => match tool.as_str() {
+            "rustfmt" => run_rustfmt(step, ctx, runner),
+            "clippy" => run_clippy(step, ctx, runner),
+            "google-java-format" => run_java_format(plan_step, ctx, runner),
+            "checkstyle" => run_checkstyle(plan_step, ctx, runner),
+            "law-of-demeter" => run_law_of_demeter(plan_step, ctx, runner),
+            other => env_error(&step.id, format!("unsupported builtin tool: {other}")),
+        },
         StepKind::Argv(_) | StepKind::Shell(_) => run_custom_step(step, ctx, runner),
     }
 }

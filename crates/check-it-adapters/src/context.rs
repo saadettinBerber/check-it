@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use check_it_core::{CoreError, DiffScope, FormatMode, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandSpec, normalize_relative_path};
 
+const LEGACY_JAVA_CHECK_DIR: &str = ".local/share/java-check";
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Filesystem roots and execution options supplied to adapters without process globals.
@@ -108,8 +109,18 @@ pub(crate) fn relative_to_workspace(workspace_root: &Path, raw: &str) -> String 
     strip_workspace_prefix(&normalized, &root)
 }
 
-pub(crate) fn apply_step_env(mut spec: CommandSpec, step: &StepSpec) -> CommandSpec {
-    for (key, value) in &step.env {
+pub(crate) fn legacy_java_check_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(LEGACY_JAVA_CHECK_DIR))
+}
+
+pub(crate) fn apply_step_env(spec: CommandSpec, step: &StepSpec) -> CommandSpec {
+    apply_env_map(spec, &step.env)
+}
+
+pub(crate) fn apply_env_map(mut spec: CommandSpec, env: &BTreeMap<String, String>) -> CommandSpec {
+    for (key, value) in env {
         spec = spec.env(key, value);
     }
     spec

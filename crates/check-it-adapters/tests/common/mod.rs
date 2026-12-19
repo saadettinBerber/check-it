@@ -87,6 +87,20 @@ pub fn unwrap_findings(outcome: ToolOutcome) -> Vec<Finding> {
     findings
 }
 
+pub fn unwrap_scoped_findings(outcome: ToolOutcome) -> Vec<Finding> {
+    let ToolOutcome::ScopedFindings(findings) = outcome else {
+        panic!("expected scoped findings, got {outcome:?}");
+    };
+    findings
+}
+
+pub fn args_of(spec: &CommandSpec) -> Vec<String> {
+    spec.args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 pub fn assert_env_error(outcome: ToolOutcome, expected_tool: &str, needle: &str) {
     assert!(
         matches!(

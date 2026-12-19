@@ -7,20 +7,20 @@ use check_it_core::{
     DiffScope, FileDiff, Finding, FindingKind, FormatMode, LineRange, Location, PlanStep,
     ScopeMode, Severity, StepSpec, ToolOutcome,
 };
-use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
+use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 
 use crate::context::{
-    AdapterContext, JarLookup, apply_step_env, concise_failure_message, env_error, resolve_tool_jar,
+    AdapterContext, JarLookup, apply_step_env, concise_failure_message, env_error,
+    legacy_java_check_dir, resolve_tool_jar,
 };
+use crate::java_ast::is_java_source;
 
 const TOOL_NAME: &str = "google-java-format";
 const JAR_ENV_KEY: &str = "GOOGLE_JAVA_FORMAT_JAR";
 const JAR_NAME: &str = "google-java-format-2.0.0-all-deps.jar";
-const LEGACY_SUBDIR: &str = ".local/share/java-check";
 const JAVAC_EXPORTS: &[&str] = &["api", "code", "file", "parser", "tree", "util"];
 const FORMAT_RULE: &str = "format";
 const FORMAT_HINT: &str = "check-it --format";
-const JAVA_ROOTS: &[&str] = &["src/main/java/", "src/test/java/"];
 
 struct FormatTarget<'a> {
     path: &'a str,
@@ -166,7 +166,7 @@ fn exit_status_error(output: &CommandOutput) -> ToolOutcome {
 }
 
 fn find_formatter_jar(step: &StepSpec, data_dir: &Path) -> Option<PathBuf> {
-    let legacy_dir = legacy_jar_dir();
+    let legacy_dir = legacy_java_check_dir();
     let lookup = JarLookup {
         step_env: &step.env,
         env_key: JAR_ENV_KEY,
@@ -175,12 +175,6 @@ fn find_formatter_jar(step: &StepSpec, data_dir: &Path) -> Option<PathBuf> {
         legacy_dir: legacy_dir.as_deref(),
     };
     resolve_tool_jar(&lookup)
-}
-
-fn legacy_jar_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(LEGACY_SUBDIR))
 }
 
 fn missing_jar_message(data_dir: &Path) -> String {
@@ -205,7 +199,7 @@ fn target_from_diff<'a>(
     diff: &FileDiff,
     scope_mode: ScopeMode,
 ) -> Option<FormatTarget<'a>> {
-    if !is_java_source_path(path) {
+    if !is_java_source(path) {
         return None;
     }
     match (diff, scope_mode) {
@@ -220,31 +214,6 @@ fn target_from_diff<'a>(
             (!ranges.is_empty()).then_some(FormatTarget { path, ranges })
         }
     }
-}
-
-fn is_java_source_path(raw: &str) -> bool {
-    let path = normalize_relative_path(raw);
-    if !path.ends_with(".java") {
-        return false;
-    }
-    let file_name = path.rsplit('/').next().unwrap_or(&path);
-    if matches!(file_name, "package-info.java" | "module-info.java") {
-        return false;
-    }
-    matches_java_source_root(&path)
-}
-
-fn matches_java_source_root(path: &str) -> bool {
-    for root in JAVA_ROOTS {
-        if let Some(rest) = path.strip_prefix(root) {
-            return rest.len() > ".java".len();
-        }
-        let nested = format!("/{root}");
-        if let Some((_, rest)) = path.split_once(&nested) {
-            return rest.len() > ".java".len();
-        }
-    }
-    false
 }
 
 fn merge_ranges(ranges: &[LineRange]) -> Vec<(usize, usize)> {

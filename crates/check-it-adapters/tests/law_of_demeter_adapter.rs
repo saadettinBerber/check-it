@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use check_it_adapters::AdapterContext;
 use check_it_adapters::law_of_demeter::run_law_of_demeter;
-use check_it_core::{
-    DiffScope, FileDiff, Finding, FindingKind, LineRange, PlanStep, ScopeMode, Severity,
-    ToolOutcome,
+use check_it_core::{DiffScope, FileDiff, FindingKind, LineRange, PlanStep, ScopeMode, Severity};
+use check_it_platform::PlatformError;
+use common::{
+    RecordingRunner, args_of, assert_env_error, builtin_step, command_output,
+    unwrap_scoped_findings,
 };
-use check_it_platform::{CommandSpec, PlatformError};
-use common::{RecordingRunner, assert_env_error, builtin_step, command_output};
 use tempfile::TempDir;
 
 const MAIN_FILE: &str = "src/main/java/com/acme/Order.java";
@@ -60,20 +60,6 @@ fn scope_with(path: &str, diff: FileDiff) -> DiffScope {
     scope
 }
 
-fn args_of(spec: &CommandSpec) -> Vec<String> {
-    spec.args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect()
-}
-
-fn unwrap_scoped(outcome: ToolOutcome) -> Vec<Finding> {
-    let ToolOutcome::ScopedFindings(findings) = outcome else {
-        panic!("expected scoped findings, got {outcome:?}");
-    };
-    findings
-}
-
 fn write_classpath_file(root: &Path) {
     let target = root.join("target");
     fs::create_dir_all(&target).expect("create target");
@@ -115,8 +101,8 @@ fn skips_lod_when_not_maven_or_no_changed_main_methods() {
         &runner,
     );
 
-    assert_eq!(unwrap_scoped(non_maven_out), Vec::new());
-    assert_eq!(unwrap_scoped(header_out), Vec::new());
+    assert_eq!(unwrap_scoped_findings(non_maven_out), Vec::new());
+    assert_eq!(unwrap_scoped_findings(header_out), Vec::new());
     assert!(!call_programs(&runner).contains(&"law-of-demeter".to_owned()));
 }
 
@@ -129,7 +115,7 @@ fn skips_mvn_when_classpath_file_already_exists() {
 
     let outcome = run_law_of_demeter(&lod_step(&jar, ScopeMode::WholeFile), &ctx, &runner);
 
-    assert_eq!(unwrap_scoped(outcome), Vec::new());
+    assert_eq!(unwrap_scoped_findings(outcome), Vec::new());
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].program, "law-of-demeter");
@@ -156,7 +142,7 @@ fn prepares_classpath_once_when_missing_and_parses_violations() {
     let runner = mvn_and_lod_runner();
     let step = lod_step(&jar, ScopeMode::ChangedLines);
 
-    let findings = unwrap_scoped(run_law_of_demeter(&step, &ctx, &runner));
+    let findings = unwrap_scoped_findings(run_law_of_demeter(&step, &ctx, &runner));
 
     assert_eq!(
         call_programs(&runner),

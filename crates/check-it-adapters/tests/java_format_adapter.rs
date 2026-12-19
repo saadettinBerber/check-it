@@ -12,7 +12,10 @@ use check_it_core::{
 use check_it_platform::{CommandSpec, PlatformError};
 use tempfile::TempDir;
 
-use common::{RecordingRunner, assert_env_error, builtin_step, command_output, context_at};
+use common::{
+    RecordingRunner, assert_env_error, builtin_step, command_output, context_at,
+    unwrap_scoped_findings,
+};
 
 const JAR_NAME: &str = "google-java-format-2.0.0-all-deps.jar";
 
@@ -239,11 +242,4 @@ fn assert_format_finding(findings: &[Finding], path: &str, line: usize) {
     assert_eq!(findings[0].severity, Severity::Error);
     assert_eq!(findings[0].location.path(), path);
     assert_eq!(findings[0].location.line(), Some(line));
-}
-
-fn unwrap_scoped_findings(outcome: ToolOutcome) -> Vec<Finding> {
-    let ToolOutcome::ScopedFindings(findings) = outcome else {
-        panic!("expected scoped findings, got {outcome:?}");
-    };
-    findings
 }

@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use check_it_adapters::AdapterContext;
 use check_it_adapters::checkstyle::run_checkstyle;
-use check_it_core::{
-    DiffScope, FileDiff, Finding, LineRange, PlanStep, ScopeMode, Severity, ToolOutcome,
-};
+use check_it_core::{DiffScope, FileDiff, Finding, LineRange, PlanStep, ScopeMode, Severity};
 use check_it_platform::{CommandSpec, PlatformError};
-use common::{RecordingRunner, assert_env_error, builtin_step, command_output};
+use common::{
+    RecordingRunner, args_of, assert_env_error, builtin_step, command_output,
+    unwrap_scoped_findings,
+};
 use tempfile::TempDir;
 
 const MAIN_FILE: &str = "src/main/java/com/acme/Order.java";
@@ -49,7 +50,6 @@ fn checkstyle_step(jar: &Path, scope_mode: ScopeMode) -> PlanStep {
         "CHECKSTYLE_JAR".to_owned(),
         jar.to_string_lossy().into_owned(),
     );
-    step = check_it_core::StepSpec { ..step };
     PlanStep { step, scope_mode }
 }
 
@@ -61,13 +61,6 @@ fn scope_with_files(files: &[(&str, FileDiff)]) -> DiffScope {
     scope
 }
 
-fn args_of(spec: &CommandSpec) -> Vec<String> {
-    spec.args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect()
-}
-
 fn flag_value(spec: &CommandSpec, flag: &str) -> PathBuf {
     let args = args_of(spec);
     let idx = args
@@ -75,13 +68,6 @@ fn flag_value(spec: &CommandSpec, flag: &str) -> PathBuf {
         .position(|arg| arg == flag)
         .expect("flag should be present");
     PathBuf::from(OsString::from(&args[idx + 1]))
-}
-
-fn unwrap_scoped(outcome: ToolOutcome) -> Vec<Finding> {
-    let ToolOutcome::ScopedFindings(findings) = outcome else {
-        panic!("expected scoped findings, got {outcome:?}");
-    };
-    findings
 }
 
 fn summary_of(findings: &[Finding]) -> Vec<(&str, Option<usize>, Severity)> {
@@ -104,7 +90,7 @@ fn splits_main_and_test_sources_with_embedded_configs_and_max_body() {
 
     let outcome = run_checkstyle(&checkstyle_step(&jar, ScopeMode::WholeFile), &ctx, &runner);
 
-    assert_eq!(unwrap_scoped(outcome), Vec::new());
+    assert_eq!(unwrap_scoped_findings(outcome), Vec::new());
     let calls = runner.calls();
     assert_eq!(calls.len(), 2);
     let main_cfg = fs::read_to_string(flag_value(&calls[0], "-c")).expect("read main cfg");
@@ -125,7 +111,7 @@ fn passes_optional_suppressions_properties_file_to_checkstyle() {
 
     let outcome = run_checkstyle(&checkstyle_step(&jar, ScopeMode::WholeFile), &ctx, &runner);
 
-    assert_eq!(unwrap_scoped(outcome), Vec::new());
+    assert_eq!(unwrap_scoped_findings(outcome), Vec::new());
     let props_path = flag_value(&runner.calls()[0], "-p");
     let props = fs::read_to_string(&props_path).expect("read properties");
     let expected = ctx
@@ -166,7 +152,7 @@ fn filters_checkstyle_findings_to_changed_methods_and_class_line_rules() {
     let runner = ast_and_checkstyle_runner(checkstyle_sample_output(&ctx.workspace_root));
 
     let step = checkstyle_step(&jar, ScopeMode::ChangedLines);
-    let findings = unwrap_scoped(run_checkstyle(&step, &ctx, &runner));
+    let findings = unwrap_scoped_findings(run_checkstyle(&step, &ctx, &runner));
 
     assert_eq!(
         summary_of(&findings),

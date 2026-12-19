@@ -11,17 +11,16 @@ use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 
 use crate::context::{
     AdapterContext, JarLookup, apply_step_env, concise_failure_message, env_error,
-    relative_to_workspace, resolve_tool_jar, write_file_idempotent_atomic,
+    legacy_java_check_dir, relative_to_workspace, resolve_tool_jar, write_file_idempotent_atomic,
 };
 use crate::java_ast::{
-    AstRequest, MethodRange, changed_method_ranges, is_java_source, is_java_test_source,
+    AstRequest, MethodRange, filter_changed_ranges, is_java_source, is_java_test_source,
     run_checkstyle_ast_in,
 };
 
 const TOOL_NAME: &str = "checkstyle";
 const CHECKSTYLE_ENV_KEY: &str = "CHECKSTYLE_JAR";
 const CHECKSTYLE_JAR_NAME: &str = "checkstyle-14.4.0-all.jar";
-const LEGACY_JAVA_CHECK_DIR: &str = ".local/share/java-check";
 const DEFAULT_RULE: &str = "checkstyle";
 const STATEMENT_COUNT_ID: &str = r#"value="statementCountError"/>"#;
 const MAX_PROPERTY_PREFIX: &str = r#"<property name="max" value=""#;
@@ -57,7 +56,7 @@ fn execute_checkstyle(
     if split.is_empty() {
         return Ok(Vec::new());
     }
-    let jar = resolve_checkstyle_jar(ctx, &plan_step.step.env)?;
+    let jar = require_checkstyle_jar(ctx, &plan_step.step.env)?;
     let configs = write_configs(ctx).map_err(|err| env_error(TOOL_NAME, err))?;
     let scope_inputs = ScopeInputs {
         jar: &jar,
@@ -75,10 +74,17 @@ fn execute_checkstyle(
     run_groups(&req, &scope_data, runner)
 }
 
-pub(crate) fn resolve_checkstyle_jar(
+fn require_checkstyle_jar(
     ctx: &AdapterContext,
     step_env: &BTreeMap<String, String>,
 ) -> Result<PathBuf, ToolOutcome> {
+    resolve_checkstyle_jar(ctx, step_env).map_err(|msg| env_error(TOOL_NAME, msg))
+}
+
+pub(crate) fn resolve_checkstyle_jar(
+    ctx: &AdapterContext,
+    step_env: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
     let legacy_dir = legacy_java_check_dir();
     let lookup = JarLookup {
         step_env,
@@ -88,17 +94,8 @@ pub(crate) fn resolve_checkstyle_jar(
         legacy_dir: legacy_dir.as_deref(),
     };
     resolve_tool_jar(&lookup).ok_or_else(|| {
-        env_error(
-            TOOL_NAME,
-            format!("missing Checkstyle JAR ({CHECKSTYLE_JAR_NAME}); set {CHECKSTYLE_ENV_KEY}"),
-        )
+        format!("missing Checkstyle JAR ({CHECKSTYLE_JAR_NAME}); set {CHECKSTYLE_ENV_KEY}")
     })
-}
-
-fn legacy_java_check_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(LEGACY_JAVA_CHECK_DIR))
 }
 
 struct JavaSourceSplit {
@@ -259,30 +256,10 @@ fn collect_changed_methods(
     let all_files = inputs.split.all_files();
     let ranges_by_file = run_checkstyle_ast_in(&request, &all_files, runner)
         .map_err(|msg| env_error(TOOL_NAME, msg))?;
-    Ok(filter_changed_methods(
+    Ok(filter_changed_ranges(
         inputs.ctx.diff_scope.as_ref(),
         ranges_by_file,
     ))
-}
-
-fn filter_changed_methods(
-    scope: Option<&DiffScope>,
-    ranges_by_file: BTreeMap<String, Vec<MethodRange>>,
-) -> BTreeMap<String, Vec<MethodRange>> {
-    let mut changed = BTreeMap::new();
-    let Some(scope) = scope else {
-        return changed;
-    };
-    for (file, ranges) in ranges_by_file {
-        let Some(diff) = scope.get(&file) else {
-            continue;
-        };
-        let matched = changed_method_ranges(&ranges, diff);
-        if !matched.is_empty() {
-            changed.insert(file, matched);
-        }
-    }
-    changed
 }
 
 fn filter_non_empty(
