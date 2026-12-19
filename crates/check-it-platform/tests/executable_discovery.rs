@@ -26,29 +26,24 @@ fn finds_windows_cmd_and_bat_extensions_for_bare_tool_name() -> std::io::Result<
     Ok(())
 }
 
+fn paths(items: &[&str]) -> Vec<PathBuf> {
+    items.iter().map(PathBuf::from).collect()
+}
+
 #[test]
 fn augments_path_without_duplicates_preserving_search_order() {
-    let dirs = vec![
-        PathBuf::from("/first/bin"),
-        PathBuf::from(""),
-        PathBuf::from("/second/bin"),
-        PathBuf::from("/first/bin"),
-        PathBuf::from("/third/bin"),
-        PathBuf::from("/second/bin"),
-    ];
-
-    let joined = augmented_path_env(&dirs);
-    let parsed: Vec<PathBuf> = joined
+    let dirs = paths(&[
+        "/first/bin",
+        "",
+        "/second/bin",
+        "/first/bin",
+        "/third/bin",
+        "/second/bin",
+    ]);
+    let parsed: Vec<PathBuf> = augmented_path_env(&dirs)
         .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
 
-    assert_eq!(
-        parsed,
-        vec![
-            PathBuf::from("/first/bin"),
-            PathBuf::from("/second/bin"),
-            PathBuf::from("/third/bin"),
-        ]
-    );
+    assert_eq!(parsed, paths(&["/first/bin", "/second/bin", "/third/bin"]));
     assert_eq!(augmented_path_env(&[]), None);
 }
