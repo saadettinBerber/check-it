@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use check_it_adapters::{AdapterContext, execute_plan};
 use check_it_config::{LayerPaths, RepoPaths, load_layers};
 use check_it_core::{
-    ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, OutputMode,
-    PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome, apply_shadow_rules,
-    build_plan, build_report, collapse_format_findings, deduplicate_findings,
+    ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, FormatMode,
+    OutputMode, PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome,
+    apply_shadow_rules, build_plan, build_report, collapse_format_findings, deduplicate_findings,
     filter_findings_by_scope, merge_layers,
 };
 use check_it_git::{GitInspector, GitRepoInfo};
@@ -137,6 +137,8 @@ fn build_execution_plan(
         flow_name: request.flow_name.clone(),
         scope_mode: request.scope_mode,
         output_mode,
+        format_mode: FormatMode::CheckOnly,
+        max_body: None,
     };
     build_plan(effective, &options).map_err(|err| err.to_string())
 }
@@ -220,6 +222,7 @@ fn collect_processed_outcomes(
             ToolOutcome::Findings(items) => {
                 findings.extend(filter_step_findings(step, items, diff_scope));
             }
+            ToolOutcome::ScopedFindings(items) => findings.extend(items.iter().cloned()),
             ToolOutcome::EnvironmentError { .. } => env_errors.push(outcome.clone()),
         }
     }

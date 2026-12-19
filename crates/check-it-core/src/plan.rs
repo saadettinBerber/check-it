@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use crate::config::{EffectiveConfig, StepSpec};
 use crate::error::CoreError;
 
@@ -25,11 +27,20 @@ pub enum OutputMode {
     Strict,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FormatMode {
+    #[default]
+    CheckOnly,
+    Apply,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOptions {
     pub flow_name: String,
     pub scope_mode: ScopeMode,
     pub output_mode: OutputMode,
+    pub format_mode: FormatMode,
+    pub max_body: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +60,8 @@ pub struct ExecutionPlan {
     pub flow_name: String,
     pub diff_scoped: bool,
     pub output_mode: OutputMode,
+    pub format_mode: FormatMode,
+    pub max_body: Option<NonZeroUsize>,
     pub groups: Vec<PlanGroup>,
 }
 
@@ -67,6 +80,8 @@ pub fn build_plan(
         flow_name: options.flow_name.clone(),
         diff_scoped: flow.diff_scoped,
         output_mode: options.output_mode,
+        format_mode: options.format_mode,
+        max_body: options.max_body,
         groups,
     })
 }

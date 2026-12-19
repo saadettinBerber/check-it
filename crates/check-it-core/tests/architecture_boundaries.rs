@@ -18,8 +18,7 @@ const FORBIDDEN_CORE_TOKENS: [&str; 14] = [
     "linux",
 ];
 
-const FORBIDDEN_PLATFORM_DEPS: [&str; 3] =
-    ["check-it-git", "check-it-config", "check-it-adapters"];
+const FORBIDDEN_PLATFORM_DEPS: [&str; 3] = ["check-it-git", "check-it-config", "check-it-adapters"];
 
 #[test]
 fn core_cargo_toml_has_zero_dependencies() {

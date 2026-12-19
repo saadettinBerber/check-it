@@ -95,9 +95,7 @@ pub fn merge_layers(layers: &[ConfigLayer]) -> Result<EffectiveConfig, CoreError
     for layer in layers {
         apply_defaults(&mut effective, &layer.defaults);
         apply_flows(&mut effective, &layer.flows);
-        if !layer.shadow_rules.is_empty() {
-            effective.shadow_rules = layer.shadow_rules.clone();
-        }
+        append_shadow_rules(&mut effective.shadow_rules, &layer.shadow_rules);
         for (step_id, patch) in &layer.steps {
             let origin = patch.origin.unwrap_or(layer.origin);
             let update = StepPatch {
@@ -123,6 +121,14 @@ fn apply_defaults(effective: &mut EffectiveConfig, defaults: &DefaultsLayer) {
 fn apply_flows(effective: &mut EffectiveConfig, flows: &BTreeMap<String, FlowSpec>) {
     for (name, spec) in flows {
         effective.flows.insert(name.clone(), spec.clone());
+    }
+}
+
+fn append_shadow_rules(target: &mut Vec<ShadowRule>, incoming: &[ShadowRule]) {
+    for rule in incoming {
+        if !target.contains(rule) {
+            target.push(rule.clone());
+        }
     }
 }
 
@@ -430,46 +436,26 @@ mod tests {
         }
     }
 
-    fn shadow_layer(origin: LayerOrigin, rules: Vec<ShadowRule>) -> ConfigLayer {
+    fn shadow_layer(origin: LayerOrigin, pairs: &[(&str, &str)]) -> ConfigLayer {
         ConfigLayer {
             origin,
             steps: BTreeMap::new(),
             flows: BTreeMap::new(),
-            shadow_rules: rules,
+            shadow_rules: pairs.iter().map(|(e, w)| shadow_rule(e, w)).collect(),
             defaults: DefaultsLayer::default(),
         }
     }
 
     #[test]
     fn appends_and_deduplicates_shadow_rules_across_layers() {
-        let embedded = shadow_layer(
-            LayerOrigin::Embedded,
-            vec![
-                shadow_rule("methodLengthError", "methodLengthWarning"),
-                shadow_rule("statementCountError", "methodLengthWarning"),
-            ],
-        );
-        let project = shadow_layer(
-            LayerOrigin::Project,
-            vec![
-                shadow_rule("methodLengthError", "methodLengthWarning"),
-                shadow_rule("customError", "customWarning"),
-            ],
-        );
-        let local = shadow_layer(
-            LayerOrigin::WorktreeLocal,
-            vec![shadow_rule("customError", "customWarning")],
-        );
-
+        let len_err = ("methodLengthError", "methodLengthWarning");
+        let stmt_err = ("statementCountError", "methodLengthWarning");
+        let custom = ("customError", "customWarning");
+        let embedded = shadow_layer(LayerOrigin::Embedded, &[len_err, stmt_err]);
+        let project = shadow_layer(LayerOrigin::Project, &[len_err, custom]);
+        let local = shadow_layer(LayerOrigin::WorktreeLocal, &[custom]);
         let merged = merge_layers(&[embedded, project, local]).expect("layers should merge");
-
-        assert_eq!(
-            merged.shadow_rules,
-            vec![
-                shadow_rule("methodLengthError", "methodLengthWarning"),
-                shadow_rule("statementCountError", "methodLengthWarning"),
-                shadow_rule("customError", "customWarning"),
-            ]
-        );
+        let expected = [len_err, stmt_err, custom].map(|(e, w)| shadow_rule(e, w));
+        assert_eq!(merged.shadow_rules, expected);
     }
 }

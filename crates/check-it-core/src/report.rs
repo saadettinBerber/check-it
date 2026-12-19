@@ -11,6 +11,7 @@ pub type WarningSummary = Vec<(String, usize)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutcome {
     Findings(Vec<Finding>),
+    ScopedFindings(Vec<Finding>),
     EnvironmentError { tool: String, message: String },
 }
 
@@ -136,7 +137,9 @@ fn partition_outcomes(outcomes: &[ToolOutcome]) -> (Vec<Finding>, Vec<String>) {
     let mut errors = Vec::new();
     for outcome in outcomes {
         match outcome {
-            ToolOutcome::Findings(items) => findings.extend(items.iter().cloned()),
+            ToolOutcome::Findings(items) | ToolOutcome::ScopedFindings(items) => {
+                findings.extend(items.iter().cloned());
+            }
             ToolOutcome::EnvironmentError { tool, message } => {
                 errors.push(format!("{tool}: {message}"));
             }

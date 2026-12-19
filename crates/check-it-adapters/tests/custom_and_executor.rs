@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use check_it_adapters::{execute_plan, run_custom_step};
 use check_it_core::{
-    ExecutionPlan, FindingKind, LayerOrigin, OutputMode, PlanGroup, PlanStep, ScopeMode, Severity,
-    StepKind, StepSpec, ToolOutcome,
+    ExecutionPlan, FindingKind, FormatMode, LayerOrigin, OutputMode, PlanGroup, PlanStep,
+    ScopeMode, Severity, StepKind, StepSpec, ToolOutcome,
 };
 use check_it_platform::{CommandSpec, PlatformError};
 
@@ -88,6 +88,8 @@ fn parallel_plan(names: &[&str]) -> ExecutionPlan {
         flow_name: "default".to_owned(),
         diff_scoped: true,
         output_mode: OutputMode::Default,
+        format_mode: FormatMode::CheckOnly,
+        max_body: None,
         groups: vec![PlanGroup::Parallel(steps)],
     }
 }
@@ -154,7 +156,7 @@ fn assert_custom_env_errors(step: &StepSpec, ctx: &check_it_adapters::AdapterCon
 
 fn extract_finding_message(outcome: &ToolOutcome) -> &str {
     match outcome {
-        ToolOutcome::Findings(items) => items
+        ToolOutcome::Findings(items) | ToolOutcome::ScopedFindings(items) => items
             .first()
             .map(|f| f.message.as_str())
             .expect("expected finding"),
