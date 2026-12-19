@@ -93,9 +93,6 @@ impl TestEnv {
     fn install_stubs(&self) {
         write_executable(&self.stub_bin.join("cargo"), CARGO_STUB);
         write_executable(&self.stub_bin.join("rustfmt"), "#!/bin/sh\nexit 0\n");
-        // Temporary stub for check-it-config's current `requires: ["cargo", "clippy"]`
-        // alongside the real cargo subcommand binary name `cargo-clippy`.
-        write_executable(&self.stub_bin.join("clippy"), "#!/bin/sh\nexit 0\n");
         write_executable(&self.stub_bin.join("cargo-clippy"), "#!/bin/sh\nexit 0\n");
     }
 

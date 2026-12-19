@@ -186,8 +186,17 @@ mod tests {
     use check_it_core::LayerOrigin;
     use tempfile::TempDir;
 
-    use super::resolve_layer_file;
+    use super::{embedded_default_layer, resolve_layer_file};
     use crate::error::ConfigError;
+
+    #[test]
+    fn embedded_clippy_step_requires_cargo_and_cargo_clippy() {
+        let layer = embedded_default_layer();
+        assert_eq!(
+            layer.steps["clippy"].requires,
+            Some(vec!["cargo".to_owned(), "cargo-clippy".to_owned()])
+        );
+    }
 
     #[test]
     fn rejects_multiple_config_files_in_same_layer() {
