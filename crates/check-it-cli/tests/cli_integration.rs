@@ -314,14 +314,20 @@ fn prints_summary_and_grouped_errors_to_stdout_and_writes_warning_log() {
     let output = run_check_with_fixture(&env, &["check"], &fixture);
     let out = stdout_str(&output);
     let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
-    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr_str(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
     assert_eq!(stderr_str(&output), "");
-    assert!(out.contains("check-it: 1 files — 1 error(s), 1 warning(s)"), "{out}");
-    assert!(out.contains(":1 ERROR [unwrap_used] used unwrap in prod"), "{out}");
+    assert_mixed_stdout_and_log(&out, &logs);
+}
+
+fn assert_mixed_stdout_and_log(out: &str, logs: &[PathBuf]) {
+    let summary = "check-it: 1 files — 1 error(s), 1 warning(s)";
+    let error_line = ":1 ERROR [unwrap_used] used unwrap in prod";
+    assert!(out.contains(summary) && out.contains(error_line), "{out}");
     assert!(!out.contains("WARNING [wildcard_imports]"), "{out}");
     assert!(out.contains("warnings: wildcard_imports(1) -> "), "{out}");
     assert_eq!(logs.len(), 1, "expected 1 warning log, got {logs:?}");
-    assert!(fs::read_to_string(&logs[0]).expect("read log").contains("wildcard_imports"));
+    let log_text = fs::read_to_string(&logs[0]).expect("read log");
+    assert!(log_text.contains("wildcard_imports"));
 }
 
 #[test]
@@ -334,7 +340,12 @@ fn prunes_warning_logs_older_than_seven_days_on_every_run() {
 
     let output = env.command().args(["check"]).output().expect("run check");
 
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr_str(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&output)
+    );
     assert!(!stale.exists(), "stale log should be pruned");
     assert!(fresh.exists(), "fresh log should be kept");
 }
@@ -346,9 +357,17 @@ fn strict_mode_prints_warnings_to_stdout_exits_one_and_writes_no_log() {
     let out = stdout_str(&output);
     let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
 
-    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr_str(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr_str(&output)
+    );
     assert_eq!(stderr_str(&output), "");
-    assert!(out.contains(":1 WARNING [wildcard_imports] wildcard import found"), "{out}");
+    assert!(
+        out.contains(":1 WARNING [wildcard_imports] wildcard import found"),
+        "{out}"
+    );
     assert!(!out.contains("warnings:"), "{out}");
     assert!(logs.is_empty(), "strict mode must not write warning logs");
 }
@@ -365,10 +384,12 @@ fn respects_cargo_target_dir_and_falls_back_to_git_dir_for_logs() {
         .output()
         .expect("run with CARGO_TARGET_DIR");
     assert_eq!(with_override.status.code(), Some(0));
-    assert_eq!(list_log_files(&custom_target.join("check-it-warnings")).len(), 1);
+    let override_logs = list_log_files(&custom_target.join("check-it-warnings"));
+    assert_eq!(override_logs.len(), 1);
 
     fs::remove_file(env.repo.join("Cargo.toml")).expect("remove Cargo.toml");
     let fallback = run_check_with_fixture(&env, &["check"], &fixture);
     assert_eq!(fallback.status.code(), Some(0));
-    assert_eq!(list_log_files(&env.git_dir().join("check-it-warnings")).len(), 1);
+    let git_logs = list_log_files(&env.git_dir().join("check-it-warnings"));
+    assert_eq!(git_logs.len(), 1);
 }

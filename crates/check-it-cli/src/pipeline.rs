@@ -15,6 +15,9 @@ use check_it_git::{GitInspector, GitRepoInfo};
 use check_it_platform::{PlatformDirs, SystemCommandRunner};
 
 use crate::cli::CliRequest;
+use crate::log_store::{
+    cargo_target_dir_override, prune_old_logs, resolve_log_dir, write_warning_log,
+};
 use crate::preflight::verify_required_tools;
 use crate::render::{render_no_changes, render_report};
 
@@ -46,10 +49,21 @@ fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
     let cwd = resolve_cwd(request)?;
     let prepared = prepare_run(&cwd, request)?;
     verify_required_tools(&prepared.plan).map_err(|err| err.to_string())?;
+    let log_dir = resolve_log_dir(
+        &prepared.project_root,
+        prepared.repo.as_ref().map(|info| info.git_dir.as_path()),
+        &prepared.dirs.temp_dir,
+    );
+    prune_old_logs(&log_dir)?;
     let diff_scope = resolve_diff_scope(&prepared.plan, &cwd, &request.since)?;
     if matches!(&diff_scope, Some(scope) if scope.file_count() == 0) {
         return Ok(clean_output(render_no_changes()));
     }
+    let report = execute_prepared(&prepared, diff_scope.as_ref());
+    report_output(&report, &log_dir)
+}
+
+fn execute_prepared(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> Report {
     let ctx = build_adapter_context(
         &prepared.project_root,
         prepared.repo.as_ref(),
@@ -59,9 +73,9 @@ fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
         plan: &prepared.plan,
         ctx: &ctx,
         shadow_rules: &prepared.effective.shadow_rules,
-        diff_scope: diff_scope.as_ref(),
+        diff_scope,
     };
-    Ok(report_output(&run_and_report(&run_input)))
+    run_and_report(&run_input)
 }
 
 fn prepare_run(cwd: &Path, request: &CliRequest) -> Result<PreparedRun, String> {
@@ -172,19 +186,6 @@ fn resolve_target_dir(workspace_root: &Path) -> Option<PathBuf> {
     default_target.is_dir().then_some(default_target)
 }
 
-fn cargo_target_dir_override(workspace_root: &Path) -> Option<PathBuf> {
-    let raw = std::env::var_os("CARGO_TARGET_DIR")?;
-    if raw.to_string_lossy().trim().is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(raw);
-    if path.is_relative() {
-        Some(workspace_root.join(path))
-    } else {
-        Some(path)
-    }
-}
-
 struct RunInput<'a> {
     plan: &'a ExecutionPlan,
     ctx: &'a AdapterContext,
@@ -261,15 +262,23 @@ fn count_checked_files(diff_scope: Option<&DiffScope>, findings: &[Finding]) -> 
     unique.len()
 }
 
-fn report_output(report: &Report) -> PipelineOutput {
+fn report_output(report: &Report, log_dir: &Path) -> Result<PipelineOutput, String> {
     if report.exit_outcome == ExitOutcome::EnvironmentError {
-        return error_output(report.environment_errors.join("\n"));
+        return Ok(error_output(report.environment_errors.join("\n")));
     }
-    PipelineOutput {
-        stdout: render_report(report),
+    let log_path = maybe_write_warning_log(report, log_dir)?;
+    Ok(PipelineOutput {
+        stdout: render_report(report, log_path.as_deref()),
         stderr: String::new(),
         exit_code: report.exit_outcome.code(),
+    })
+}
+
+fn maybe_write_warning_log(report: &Report, log_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if report.strict || report.log_warnings.is_empty() {
+        return Ok(None);
     }
+    write_warning_log(log_dir, &report.log_warnings).map(Some)
 }
 
 fn clean_output(stdout: String) -> PipelineOutput {
