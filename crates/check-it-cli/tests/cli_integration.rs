@@ -251,3 +251,124 @@ fn reports_missing_required_tool_with_step_and_layer_on_stderr_exit_two() {
     assert!(err.contains(tool) && err.contains("custom_lint"), "{err}");
     assert!(err.to_ascii_lowercase().contains("git-dir"), "{err}");
 }
+
+fn setup_mixed_findings_repo() -> (TestEnv, PathBuf) {
+    let env = TestEnv::new();
+    env.init_git_repo();
+    env.write_file("src/lib.rs", "pub fn a_changed() {}\npub fn b() {}\n");
+    let err_diag = ClippyDiag {
+        level: "warning",
+        rule: "unwrap_used",
+        file: "src/lib.rs",
+        line: 1,
+        message: "used unwrap in prod",
+    };
+    let warn_diag = ClippyDiag {
+        level: "warning",
+        rule: "wildcard_imports",
+        file: "src/lib.rs",
+        line: 1,
+        message: "wildcard import found",
+    };
+    let fixture = env.write_clippy_fixture(&[err_diag.to_json_line(), warn_diag.to_json_line()]);
+    (env, fixture)
+}
+
+fn list_log_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("log"))
+        .collect()
+}
+
+fn setup_warning_only_repo() -> (TestEnv, PathBuf) {
+    let env = TestEnv::new();
+    env.init_git_repo();
+    env.write_file("src/lib.rs", "pub fn a_changed() {}\npub fn b() {}\n");
+    let warn_diag = ClippyDiag {
+        level: "warning",
+        rule: "wildcard_imports",
+        file: "src/lib.rs",
+        line: 1,
+        message: "wildcard import found",
+    };
+    let fixture = env.write_clippy_fixture(&[warn_diag.to_json_line()]);
+    (env, fixture)
+}
+
+fn write_log_with_age_days(dir: &Path, name: &str, age_days: u64) -> PathBuf {
+    let path = write_text(&dir.join(name), "old warning\n");
+    let mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(age_days * 86_400);
+    let file = fs::File::open(&path).expect("open log file");
+    file.set_modified(mtime).expect("set log modified time");
+    path
+}
+
+#[test]
+fn prints_summary_and_grouped_errors_to_stdout_and_writes_warning_log() {
+    let (env, fixture) = setup_mixed_findings_repo();
+    let output = run_check_with_fixture(&env, &["check"], &fixture);
+    let out = stdout_str(&output);
+    let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    assert!(out.contains("check-it: 1 files — 1 error(s), 1 warning(s)"), "{out}");
+    assert!(out.contains(":1 ERROR [unwrap_used] used unwrap in prod"), "{out}");
+    assert!(!out.contains("WARNING [wildcard_imports]"), "{out}");
+    assert!(out.contains("warnings: wildcard_imports(1) -> "), "{out}");
+    assert_eq!(logs.len(), 1, "expected 1 warning log, got {logs:?}");
+    assert!(fs::read_to_string(&logs[0]).expect("read log").contains("wildcard_imports"));
+}
+
+#[test]
+fn prunes_warning_logs_older_than_seven_days_on_every_run() {
+    let env = TestEnv::new();
+    env.init_git_repo();
+    let log_dir = env.repo.join("target/check-it-warnings");
+    let stale = write_log_with_age_days(&log_dir, "stale.log", 8);
+    let fresh = write_log_with_age_days(&log_dir, "fresh.log", 1);
+
+    let output = env.command().args(["check"]).output().expect("run check");
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr_str(&output));
+    assert!(!stale.exists(), "stale log should be pruned");
+    assert!(fresh.exists(), "fresh log should be kept");
+}
+
+#[test]
+fn strict_mode_prints_warnings_to_stdout_exits_one_and_writes_no_log() {
+    let (env, fixture) = setup_warning_only_repo();
+    let output = run_check_with_fixture(&env, &["check", "--strict"], &fixture);
+    let out = stdout_str(&output);
+    let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    assert!(out.contains(":1 WARNING [wildcard_imports] wildcard import found"), "{out}");
+    assert!(!out.contains("warnings:"), "{out}");
+    assert!(logs.is_empty(), "strict mode must not write warning logs");
+}
+
+#[test]
+fn respects_cargo_target_dir_and_falls_back_to_git_dir_for_logs() {
+    let (env, fixture) = setup_warning_only_repo();
+    let custom_target = env.temp_dir.join("custom-target");
+    let with_override = env
+        .command()
+        .args(["check"])
+        .env("CARGO_TARGET_DIR", &custom_target)
+        .env("STUB_CLIPPY_JSON_FILE", &fixture)
+        .output()
+        .expect("run with CARGO_TARGET_DIR");
+    assert_eq!(with_override.status.code(), Some(0));
+    assert_eq!(list_log_files(&custom_target.join("check-it-warnings")).len(), 1);
+
+    fs::remove_file(env.repo.join("Cargo.toml")).expect("remove Cargo.toml");
+    let fallback = run_check_with_fixture(&env, &["check"], &fixture);
+    assert_eq!(fallback.status.code(), Some(0));
+    assert_eq!(list_log_files(&env.git_dir().join("check-it-warnings")).len(), 1);
+}
