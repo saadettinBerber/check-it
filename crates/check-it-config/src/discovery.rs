@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use check_it_core::{
-    ConfigLayer, DefaultsLayer, FlowGroup, FlowSpec, LayerOrigin, StepKind, StepLayer,
+    ConfigLayer, DefaultsLayer, FlowGroup, FlowSpec, LayerOrigin, ShadowRule, StepKind, StepLayer,
 };
 use check_it_platform::{PlatformDirs, TargetOs};
 
@@ -14,6 +14,13 @@ const GLOBAL_STEM: &str = "config";
 const PROJECT_STEM: &str = ".check-it";
 const GIT_DIR_STEM: &str = "check-it";
 const LOCAL_STEM: &str = ".check-it.local";
+const RUST_MARKER: &str = "Cargo.toml";
+const JAVA_MARKERS: [&str; 4] = [
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "src/main/java",
+];
 
 /// Repository locations used alongside platform directories to discover config layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,33 +51,29 @@ impl LayerPaths {
     }
 }
 
-/// Returns the built-in default Rust configuration layer.
+/// Returns the built-in default Rust and Java configuration layer.
 pub fn embedded_default_layer() -> ConfigLayer {
-    let steps = BTreeMap::from([
-        (
-            "rustfmt".to_owned(),
-            default_builtin_step("rustfmt", &["cargo", "rustfmt"]),
-        ),
-        (
-            "clippy".to_owned(),
-            default_builtin_step("clippy", &["cargo", "cargo-clippy"]),
-        ),
+    let rust_flow = rust_check_flow();
+    let flows = BTreeMap::from([
+        ("rust-check".to_owned(), rust_flow.clone()),
+        ("java-check".to_owned(), java_check_flow()),
+        ("check".to_owned(), rust_flow),
     ]);
-    let flows = BTreeMap::from([("check".to_owned(), default_check_flow())]);
     ConfigLayer {
         origin: LayerOrigin::Embedded,
-        steps,
+        steps: default_steps(),
         flows,
-        shadow_rules: Vec::new(),
+        shadow_rules: default_shadow_rules(),
         defaults: DefaultsLayer::default(),
     }
 }
 
 /// Loads the embedded default layer followed by discovered global, project, git-dir, and local layers.
 pub fn load_layers(paths: &LayerPaths, os: TargetOs) -> Result<Vec<ConfigLayer>, ConfigError> {
-    let mut layers = vec![embedded_default_layer()];
-    let candidates = layer_slots(paths);
-    for slot in candidates {
+    let mut embedded = embedded_default_layer();
+    select_default_check_flow(&mut embedded, &paths.project_root);
+    let mut layers = vec![embedded];
+    for slot in layer_slots(paths) {
         if let Some(layer) = load_optional_layer(slot, os)? {
             layers.push(layer);
         }
@@ -161,6 +164,33 @@ fn format_from_path(path: &Path) -> Result<ConfigFormat, ConfigError> {
     }
 }
 
+fn default_steps() -> BTreeMap<String, StepLayer> {
+    let specs: [(&str, &[&str]); 5] = [
+        ("rustfmt", &["cargo", "rustfmt"]),
+        ("clippy", &["cargo", "cargo-clippy"]),
+        ("google-java-format", &["java"]),
+        ("checkstyle", &["java"]),
+        ("law-of-demeter", &[]),
+    ];
+    specs
+        .into_iter()
+        .map(|(tool, reqs)| (tool.to_owned(), default_builtin_step(tool, reqs)))
+        .collect()
+}
+
+fn default_shadow_rules() -> Vec<ShadowRule> {
+    vec![
+        ShadowRule {
+            error_rule: "methodLengthError".to_owned(),
+            warning_rule: "methodLengthWarning".to_owned(),
+        },
+        ShadowRule {
+            error_rule: "statementCountError".to_owned(),
+            warning_rule: "methodLengthWarning".to_owned(),
+        },
+    ]
+}
+
 fn default_builtin_step(tool: &str, requires: &[&str]) -> StepLayer {
     StepLayer {
         kind: Some(StepKind::Builtin {
@@ -171,14 +201,33 @@ fn default_builtin_step(tool: &str, requires: &[&str]) -> StepLayer {
     }
 }
 
-fn default_check_flow() -> FlowSpec {
+fn rust_check_flow() -> FlowSpec {
+    parallel_diff_flow(&["rustfmt", "clippy"])
+}
+
+fn java_check_flow() -> FlowSpec {
+    parallel_diff_flow(&["google-java-format", "checkstyle", "law-of-demeter"])
+}
+
+fn parallel_diff_flow(steps: &[&str]) -> FlowSpec {
     FlowSpec {
-        groups: vec![FlowGroup::Parallel(vec![
-            "rustfmt".to_owned(),
-            "clippy".to_owned(),
-        ])],
+        groups: vec![FlowGroup::Parallel(
+            steps.iter().map(|item| (*item).to_owned()).collect(),
+        )],
         diff_scoped: true,
     }
+}
+
+fn select_default_check_flow(embedded: &mut ConfigLayer, project_root: &Path) {
+    if !project_root.join(RUST_MARKER).exists() && has_java_marker(project_root) {
+        embedded.flows.insert("check".to_owned(), java_check_flow());
+    }
+}
+
+fn has_java_marker(project_root: &Path) -> bool {
+    JAVA_MARKERS
+        .iter()
+        .any(|marker| project_root.join(marker).exists())
 }
 
 #[cfg(test)]
