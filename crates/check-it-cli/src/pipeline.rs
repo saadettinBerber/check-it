@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use check_it_adapters::{AdapterContext, execute_plan};
+use check_it_adapters::{AdapterContext, execute_plan, run_format_pass};
 use check_it_config::{LayerPaths, RepoPaths, load_layers};
 use check_it_core::{
     ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, FormatMode,
@@ -45,6 +45,11 @@ struct PreparedRun {
     plan: ExecutionPlan,
 }
 
+struct RunTarget<'a> {
+    cwd: &'a Path,
+    since: &'a str,
+}
+
 fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
     let cwd = resolve_cwd(request)?;
     let prepared = prepare_run(&cwd, request)?;
@@ -55,16 +60,53 @@ fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
         &prepared.dirs.temp_dir,
     );
     prune_old_logs(&log_dir)?;
-    let diff_scope = resolve_diff_scope(&prepared.plan, &cwd, &request.since)?;
-    if matches!(&diff_scope, Some(scope) if scope.file_count() == 0) {
+    let target = RunTarget {
+        cwd: &cwd,
+        since: &request.since,
+    };
+    let diff_scope = resolve_and_optionally_format(&prepared, &target)?;
+    if is_empty_scope(diff_scope.as_ref()) {
         return Ok(clean_output(render_no_changes()));
     }
     let report = execute_prepared(&prepared, diff_scope.as_ref());
     report_output(&report, &log_dir)
 }
 
+fn resolve_and_optionally_format(
+    prepared: &PreparedRun,
+    target: &RunTarget<'_>,
+) -> Result<Option<DiffScope>, String> {
+    let initial = resolve_diff_scope(&prepared.plan, target.cwd, target.since)?;
+    if is_empty_scope(initial.as_ref()) || prepared.plan.format_mode != FormatMode::Apply {
+        return Ok(initial);
+    }
+    let fmt_ctx = build_adapter_context(prepared, initial.as_ref());
+    let outcomes = run_format_pass(&prepared.plan, &fmt_ctx, &SystemCommandRunner);
+    fail_on_env_errors(&outcomes)?;
+    resolve_diff_scope(&prepared.plan, target.cwd, target.since)
+}
+
+fn is_empty_scope(scope: Option<&DiffScope>) -> bool {
+    matches!(scope, Some(diff) if diff.file_count() == 0)
+}
+
+fn fail_on_env_errors(outcomes: &[ToolOutcome]) -> Result<(), String> {
+    let errors: Vec<String> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            ToolOutcome::EnvironmentError { tool, message } => Some(format!("{tool}: {message}")),
+            ToolOutcome::Findings(_) | ToolOutcome::ScopedFindings(_) => None,
+        })
+        .collect();
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(errors.join("\n"))
+}
+
 fn execute_prepared(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> Report {
-    let ctx = build_adapter_context(prepared, diff_scope);
+    let mut ctx = build_adapter_context(prepared, diff_scope);
+    ctx.format_mode = FormatMode::CheckOnly;
     let run_input = RunInput {
         plan: &prepared.plan,
         ctx: &ctx,
@@ -133,8 +175,8 @@ fn build_execution_plan(
         flow_name: request.flow_name.clone(),
         scope_mode: request.scope_mode,
         output_mode,
-        format_mode: FormatMode::CheckOnly,
-        max_body: None,
+        format_mode: request.format_mode,
+        max_body: request.max_body,
     };
     build_plan(effective, &options).map_err(|err| err.to_string())
 }

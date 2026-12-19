@@ -1,8 +1,9 @@
 //! Command-line argument parsing via `clap` derive.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use check_it_core::{OutputMode, ScopeMode};
+use check_it_core::{FormatMode, OutputMode, ScopeMode};
 use clap::{Args, Parser, Subcommand};
 
 const DEFAULT_FLOW: &str = "check";
@@ -15,6 +16,8 @@ pub struct CliRequest {
     pub scope_mode: ScopeMode,
     pub since: String,
     pub output_mode: OutputMode,
+    pub format_mode: FormatMode,
+    pub max_body: Option<NonZeroUsize>,
     pub config_dir: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
 }
@@ -53,6 +56,12 @@ struct SharedFlags {
     /// Promote warnings to errors, print them to stdout, and skip warning logs.
     #[arg(long, global = true)]
     strict: bool,
+    /// Apply formatters before recomputing diff scope and running checks.
+    #[arg(long, global = true)]
+    format: bool,
+    /// Override the maximum statement count per method body for Checkstyle.
+    #[arg(long, global = true, value_name = "STATEMENTS")]
+    max_body: Option<NonZeroUsize>,
     /// Override the global configuration directory.
     #[arg(long, global = true, value_name = "PATH")]
     config_dir: Option<PathBuf>,
@@ -77,6 +86,14 @@ impl SharedFlags {
             OutputMode::Default
         }
     }
+
+    fn format_mode(&self) -> FormatMode {
+        if self.format {
+            FormatMode::Apply
+        } else {
+            FormatMode::CheckOnly
+        }
+    }
 }
 
 /// Parses raw process arguments into a typed `CliRequest`.
@@ -96,11 +113,14 @@ fn into_request(raw: RawCli) -> CliRequest {
     };
     let scope_mode = raw.flags.scope_mode();
     let output_mode = raw.flags.output_mode();
+    let format_mode = raw.flags.format_mode();
     CliRequest {
         flow_name,
         scope_mode,
         since: raw.flags.since.unwrap_or_else(|| DEFAULT_SINCE.to_owned()),
         output_mode,
+        format_mode,
+        max_body: raw.flags.max_body,
         config_dir: raw.flags.config_dir,
         cwd: raw.flags.cwd,
     }

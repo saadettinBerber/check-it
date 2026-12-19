@@ -161,6 +161,7 @@ impl JavaTestEnv {
         self.git(&["init"]);
         self.git(&["config", "user.email", "test@example.com"]);
         self.git(&["config", "user.name", "Test User"]);
+        self.write_repo_file(".gitignore", "target/\n");
         self.write_repo_file("pom.xml", "<project/>\n");
         self.write_repo_file(JAVA_REL, BASE_JAVA);
         self.git(&["add", "."]);
@@ -248,46 +249,53 @@ fn stderr_str(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-#[test]
-fn format_flag_recomputes_diff_scope_before_checking() {
+fn ready_maven_env() -> JavaTestEnv {
     let env = JavaTestEnv::new();
     env.install_jars();
     env.init_maven_repo();
     env.write_repo_file("target/classpath.txt", "libs/a.jar");
-    let alpha_dirty = BASE_JAVA.replace("int a = 1;", "int a = 99;");
-    let beta_formatted = BASE_JAVA.replace("int b = 2;", "int b = 42;");
-    env.write_repo_file(JAVA_REL, &alpha_dirty);
-    let replace_file = env.write_fixture("formatted.java", &beta_formatted);
-    let cs_out = env.write_fixture(
-        "cs.txt",
-        &format!(
-            "[ERROR] {JAVA_REL}:4: old alpha issue [alphaErr]\n[ERROR] {JAVA_REL}:7: new beta issue [betaErr]\n"
-        ),
-    );
+    env
+}
 
-    let output = env
-        .command()
+fn assert_no_check_calls(calls: &str) {
+    assert!(
+        !calls.contains("checkstyle") && !calls.contains("law-of-demeter"),
+        "unexpected check calls: {calls}"
+    );
+}
+
+#[test]
+fn format_flag_recomputes_diff_scope_before_checking() {
+    let env = ready_maven_env();
+    let fmt = BASE_JAVA.replace("int b = 2;", "int b = 42;");
+    let fmt_file = env.write_fixture("fmt.java", &fmt);
+    env.write_repo_file(JAVA_REL, &BASE_JAVA.replace("int a = 1;", "int a = 99;"));
+    let cs = format!("[ERROR] {JAVA_REL}:4: old [alphaErr]\n[ERROR] {JAVA_REL}:7: new [betaErr]\n");
+    let cs_out = env.write_fixture("cs.txt", &cs);
+    let output = run_format_check(&env, &fmt_file, &cs_out);
+    let out = stdout_str(&output);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
+    assert!(
+        out.contains("betaErr") && !out.contains("alphaErr"),
+        "{out}"
+    );
+    assert!(stderr_str(&output).is_empty() && env.calls().contains("--replace"));
+}
+
+fn run_format_check(env: &JavaTestEnv, fmt_file: &Path, cs_out: &Path) -> Output {
+    env.command()
         .args(["check", "--format"])
-        .env("STUB_FMT_REPLACE_FILE", &replace_file)
-        .env("STUB_CS_OUT_FILE", &cs_out)
+        .env("STUB_FMT_REPLACE_FILE", fmt_file)
+        .env("STUB_CS_OUT_FILE", cs_out)
         .env("STUB_CS_EXIT", "1")
         .output()
-        .expect("run --format");
-
-    let out = stdout_str(&output);
-    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr_str(&output));
-    assert!(out.contains("betaErr") && !out.contains("alphaErr"), "{out}");
-    assert_eq!(stderr_str(&output), "");
-    assert!(env.calls().contains("--replace"), "calls: {}", env.calls());
+        .expect("run --format")
 }
 
 #[test]
 fn format_failure_exits_two_without_running_checks() {
-    let env = JavaTestEnv::new();
-    env.install_jars();
-    env.init_maven_repo();
+    let env = ready_maven_env();
     env.write_repo_file(JAVA_REL, &BASE_JAVA.replace("int a = 1;", "int a = 2;"));
-
     let output = env
         .command()
         .args(["check", "--format"])
@@ -295,32 +303,25 @@ fn format_failure_exits_two_without_running_checks() {
         .env("STUB_FMT_FAIL_MSG", "formatter crashed")
         .output()
         .expect("run failing --format");
-
-    let calls = env.calls();
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout_str(&output), "");
     assert!(stderr_str(&output).contains("formatter crashed"));
-    assert!(!calls.contains("checkstyle") && !calls.contains("law-of-demeter"), "{calls}");
+    assert_no_check_calls(&env.calls());
 }
 
 #[test]
 fn format_leaving_no_diff_returns_clean_no_changes() {
-    let env = JavaTestEnv::new();
-    env.install_jars();
-    env.init_maven_repo();
+    let env = ready_maven_env();
     env.write_repo_file(JAVA_REL, &BASE_JAVA.replace("int a = 1;", "int a =   1;"));
     let restored = env.write_fixture("restored.java", BASE_JAVA);
-
     let output = env
         .command()
         .args(["check", "--format"])
         .env("STUB_FMT_REPLACE_FILE", &restored)
         .output()
         .expect("run --format restoring HEAD");
-
-    let calls = env.calls();
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr_str(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_str(&output));
     assert_eq!(stderr_str(&output), "");
-    assert!(stdout_str(&output).contains("no changed files"), "{}", stdout_str(&output));
-    assert!(!calls.contains("checkstyle") && !calls.contains("law-of-demeter"), "{calls}");
+    assert!(stdout_str(&output).contains("no changed files"));
+    assert_no_check_calls(&env.calls());
 }
