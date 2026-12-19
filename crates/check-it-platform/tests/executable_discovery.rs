@@ -2,6 +2,10 @@ use std::path::PathBuf;
 
 use check_it_platform::{TargetOs, augmented_path_env, find_executable_in_dirs};
 
+fn paths(items: &[&str]) -> Vec<PathBuf> {
+    items.iter().map(PathBuf::from).collect()
+}
+
 #[test]
 fn finds_windows_cmd_and_bat_extensions_for_bare_tool_name() -> std::io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -24,10 +28,6 @@ fn finds_windows_cmd_and_bat_extensions_for_bare_tool_name() -> std::io::Result<
         None
     );
     Ok(())
-}
-
-fn paths(items: &[&str]) -> Vec<PathBuf> {
-    items.iter().map(PathBuf::from).collect()
 }
 
 #[test]

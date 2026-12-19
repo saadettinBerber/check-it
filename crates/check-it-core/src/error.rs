@@ -35,56 +35,39 @@ pub enum CoreError {
 
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(result) = self.fmt_config(f) {
-            return result;
-        }
-        if let Some(result) = self.fmt_plan(f) {
-            return result;
-        }
-        self.fmt_location(f)
-    }
-}
-
-impl CoreError {
-    fn fmt_config(&self, f: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
         match self {
             Self::StepKindChanged {
                 step_id,
                 previous,
                 next,
                 origin,
-            } => Some(write!(
-                f,
-                "step '{step_id}' changed kind from {previous:?} to {next:?} in {origin:?}"
-            )),
+            } => fmt_kind_change(f, step_id, (*previous, *next, *origin)),
             Self::MissingStepKind { step_id, origin } => {
-                Some(write!(f, "step '{step_id}' is missing kind in {origin:?}"))
+                write!(f, "step '{step_id}' is missing kind in {origin:?}")
             }
-            _ => None,
-        }
-    }
-
-    fn fmt_plan(&self, f: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
-        match self {
-            Self::UnknownFlow { flow_name } => Some(write!(f, "unknown flow '{flow_name}'")),
-            Self::UnknownStep { flow_name, step_id } => Some(write!(
-                f,
-                "flow '{flow_name}' references unknown step '{step_id}'"
-            )),
-            _ => None,
-        }
-    }
-
-    fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+            Self::UnknownFlow { flow_name } => write!(f, "unknown flow '{flow_name}'"),
+            Self::UnknownStep { flow_name, step_id } => {
+                write!(f, "flow '{flow_name}' references unknown step '{step_id}'")
+            }
             Self::InvalidLineRange { start, end } => {
                 write!(f, "invalid line range {start}..={end}")
             }
             Self::InvalidLine { line } => write!(f, "invalid line number {line}"),
             Self::InvalidPath { path } => write!(f, "invalid path '{path}'"),
-            _ => Ok(()),
         }
     }
+}
+
+fn fmt_kind_change(
+    f: &mut fmt::Formatter<'_>,
+    step_id: &str,
+    details: (StepKindFamily, StepKindFamily, LayerOrigin),
+) -> fmt::Result {
+    let (previous, next, origin) = details;
+    write!(
+        f,
+        "step '{step_id}' changed kind from {previous:?} to {next:?} in {origin:?}"
+    )
 }
 
 impl std::error::Error for CoreError {}

@@ -142,7 +142,7 @@ pub fn filter_findings_by_scope(
 }
 
 pub fn apply_shadow_rules(findings: &[Finding], rules: &[ShadowRule]) -> Vec<Finding> {
-    let error_keys: BTreeSet<(&str, Option<usize>, &str)> = findings
+    let error_keys: BTreeSet<RuleLocationKey<'_>> = findings
         .iter()
         .filter(|finding| finding.severity == Severity::Error)
         .map(|finding| {
@@ -246,10 +246,12 @@ fn matches_ranges(finding: &Finding, ranges: &[LineRange]) -> bool {
     ranges.iter().any(|range| range.overlaps(span))
 }
 
+type RuleLocationKey<'a> = (&'a str, Option<usize>, &'a str);
+
 fn is_shadowed(
     finding: &Finding,
     rules: &[ShadowRule],
-    error_keys: &BTreeSet<(&str, Option<usize>, &str)>,
+    error_keys: &BTreeSet<RuleLocationKey<'_>>,
 ) -> bool {
     if finding.severity != Severity::Warning {
         return false;
@@ -343,21 +345,22 @@ mod tests {
     use crate::plan::ScopeMode;
 
     fn rule_error(path: &str, line: usize, rule: &str) -> Finding {
-        build_rule_finding(path, line, (Severity::Error, rule))
+        let location = Location::new(path, line).expect("valid location");
+        build_rule_finding(location, Severity::Error, rule)
     }
 
     fn rule_warning(path: &str, line: usize, rule: &str) -> Finding {
-        build_rule_finding(path, line, (Severity::Warning, rule))
+        let location = Location::new(path, line).expect("valid location");
+        build_rule_finding(location, Severity::Warning, rule)
     }
 
-    fn build_rule_finding(path: &str, line: usize, meta: (Severity, &str)) -> Finding {
-        let (severity, rule) = meta;
+    fn build_rule_finding(location: Location, severity: Severity, rule: &str) -> Finding {
         Finding {
             tool: "clippy".to_owned(),
             rule: rule.to_owned(),
             severity,
             kind: FindingKind::Rule,
-            location: Location::new(path, line).expect("valid location"),
+            location,
             message: format!("{rule} message"),
             end_line: None,
         }
@@ -375,6 +378,13 @@ mod tests {
         }
     }
 
+    fn summarize_rules(findings: &[Finding]) -> Vec<(&str, Option<usize>)> {
+        findings
+            .iter()
+            .map(|f| (f.rule.as_str(), f.location.line()))
+            .collect()
+    }
+
     #[test]
     fn line_range_rejects_zero_or_inverted_bounds() {
         assert_eq!(
@@ -386,7 +396,9 @@ mod tests {
             Err(CoreError::InvalidLineRange { start: 5, end: 2 })
         );
         let valid = LineRange::new(2, 4).expect("valid line range");
-        assert!(valid.contains(2) && valid.contains(4) && !valid.contains(5));
+        assert!(valid.contains(2));
+        assert!(valid.contains(4));
+        assert!(!valid.contains(5));
     }
 
     #[test]
@@ -423,13 +435,6 @@ mod tests {
         let filtered = filter_findings_by_scope(&findings, &scope, ScopeMode::ChangedLines);
         let rules: Vec<_> = filtered.iter().map(|f| f.rule.as_str()).collect();
         assert_eq!(rules, vec!["in_diff", "untracked"]);
-    }
-
-    fn summarize_rules(findings: &[Finding]) -> Vec<(&str, Option<usize>)> {
-        findings
-            .iter()
-            .map(|f| (f.rule.as_str(), f.location.line()))
-            .collect()
     }
 
     #[test]

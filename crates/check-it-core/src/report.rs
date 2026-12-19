@@ -83,15 +83,19 @@ pub fn build_report(
     let (findings, environment_errors) = partition_outcomes(outcomes);
     let (errors, warnings) = partition_severity(&findings);
     let strict = matches!(output_mode, OutputMode::Strict);
-    let counts = (errors.len(), warnings.len());
+    let counts = FindingCounts {
+        errors: errors.len(),
+        warnings: warnings.len(),
+    };
     let exit_outcome = resolve_exit_outcome(&environment_errors, counts, output_mode);
+    let warning_summary = summarize_warnings(&warnings);
     Report {
         checked_files,
-        error_count: counts.0,
-        warning_count: counts.1,
+        error_count: counts.errors,
+        warning_count: counts.warnings,
         stdout_groups: build_stdout_groups(&findings, &errors, output_mode),
-        log_warnings: if strict { Vec::new() } else { warnings.clone() },
-        warning_summary: summarize_warnings(&warnings),
+        log_warnings: if strict { Vec::new() } else { warnings },
+        warning_summary,
         environment_errors,
         exit_outcome,
         strict,
@@ -214,17 +218,22 @@ fn summarize_warnings(warnings: &[Finding]) -> WarningSummary {
     summary
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FindingCounts {
+    errors: usize,
+    warnings: usize,
+}
+
 fn resolve_exit_outcome(
     env_errors: &[String],
-    counts: (usize, usize),
+    counts: FindingCounts,
     output_mode: OutputMode,
 ) -> ExitOutcome {
     if !env_errors.is_empty() {
         return ExitOutcome::EnvironmentError;
     }
-    let (error_count, warning_count) = counts;
-    let strict_warning = matches!(output_mode, OutputMode::Strict) && warning_count > 0;
-    if error_count > 0 || strict_warning {
+    let strict_warning = matches!(output_mode, OutputMode::Strict) && counts.warnings > 0;
+    if counts.errors > 0 || strict_warning {
         ExitOutcome::CheckFailure
     } else {
         ExitOutcome::Clean
@@ -255,21 +264,22 @@ mod tests {
     use crate::plan::OutputMode;
 
     fn err_finding(path: &str, line: usize, rule: &str) -> Finding {
-        build_finding(path, line, (Severity::Error, rule))
+        let location = Location::new(path, line).expect("valid location");
+        build_finding(location, Severity::Error, rule)
     }
 
     fn warn_finding(path: &str, line: usize, rule: &str) -> Finding {
-        build_finding(path, line, (Severity::Warning, rule))
+        let location = Location::new(path, line).expect("valid location");
+        build_finding(location, Severity::Warning, rule)
     }
 
-    fn build_finding(path: &str, line: usize, meta: (Severity, &str)) -> Finding {
-        let (severity, rule) = meta;
+    fn build_finding(location: Location, severity: Severity, rule: &str) -> Finding {
         Finding {
             tool: "clippy".to_owned(),
             rule: rule.to_owned(),
             severity,
             kind: FindingKind::Rule,
-            location: Location::new(path, line).expect("valid location"),
+            location,
             message: format!("{rule} hit"),
             end_line: None,
         }
@@ -286,12 +296,12 @@ mod tests {
     #[test]
     fn groups_only_errors_in_default_mode_and_moves_warnings_to_log() {
         let report = build_report(&mixed_outcomes(), 2, OutputMode::Default);
+        assert_eq!(report.stdout_groups.len(), 1);
         let group_rules: Vec<_> = report.stdout_groups[0]
             .findings
             .iter()
             .map(|f| f.rule.as_str())
             .collect();
-        assert_eq!(report.stdout_groups.len(), 1);
         assert_eq!(report.stdout_groups[0].file, "src/a.rs");
         assert_eq!(group_rules, vec!["err_a"]);
         assert_eq!(report.log_warnings.len(), 2);

@@ -100,16 +100,15 @@ pub fn merge_layers(layers: &[ConfigLayer]) -> Result<EffectiveConfig, CoreError
         }
         for (step_id, patch) in &layer.steps {
             let origin = patch.origin.unwrap_or(layer.origin);
-            apply_step_layer(&mut effective.steps, step_id, (patch, origin))?;
+            let update = StepPatch {
+                step_id,
+                patch,
+                origin,
+            };
+            apply_step_layer(&mut effective.steps, update)?;
         }
     }
     Ok(effective)
-}
-
-fn apply_flows(effective: &mut EffectiveConfig, flows: &BTreeMap<String, FlowSpec>) {
-    for (name, spec) in flows {
-        effective.flows.insert(name.clone(), spec.clone());
-    }
 }
 
 fn apply_defaults(effective: &mut EffectiveConfig, defaults: &DefaultsLayer) {
@@ -121,17 +120,27 @@ fn apply_defaults(effective: &mut EffectiveConfig, defaults: &DefaultsLayer) {
     }
 }
 
+fn apply_flows(effective: &mut EffectiveConfig, flows: &BTreeMap<String, FlowSpec>) {
+    for (name, spec) in flows {
+        effective.flows.insert(name.clone(), spec.clone());
+    }
+}
+
+struct StepPatch<'a> {
+    step_id: &'a str,
+    patch: &'a StepLayer,
+    origin: LayerOrigin,
+}
+
 fn apply_step_layer(
     steps: &mut BTreeMap<String, StepSpec>,
-    step_id: &str,
-    entry: (&StepLayer, LayerOrigin),
+    update: StepPatch<'_>,
 ) -> Result<(), CoreError> {
-    let (patch, origin) = entry;
-    match steps.get_mut(step_id) {
-        Some(existing) => merge_existing_step(existing, patch, origin),
+    match steps.get_mut(update.step_id) {
+        Some(existing) => merge_existing_step(existing, update.patch, update.origin),
         None => {
-            let step = create_step(step_id, patch, origin)?;
-            steps.insert(step_id.to_owned(), step);
+            let step = create_step(update.step_id, update.patch, update.origin)?;
+            steps.insert(update.step_id.to_owned(), step);
             Ok(())
         }
     }
@@ -319,8 +328,10 @@ mod tests {
             merge_layers(&[lint_base_layer(), lint_override_layer()]).expect("layers should merge");
         let lint = merged.steps.get("lint").expect("lint step must exist");
 
-        assert!(merged.strict && merged.timeout_secs == Some(120));
-        assert!(lint.enabled && lint.origin == LayerOrigin::Project);
+        assert!(merged.strict);
+        assert_eq!(merged.timeout_secs, Some(120));
+        assert!(lint.enabled);
+        assert_eq!(lint.origin, LayerOrigin::Project);
         assert_eq!(
             lint.kind,
             StepKind::Builtin {
@@ -398,12 +409,16 @@ mod tests {
         let disable = single_step_layer(LayerOrigin::WorktreeGitDir, "lint", disable_step);
         let merged = merge_layers(&[base, disable]).expect("disabling should succeed");
         let lint = &merged.steps["lint"];
-        assert!(!lint.enabled && lint.args == vec!["--all-targets".to_owned()]);
+        assert!(!lint.enabled);
+        assert_eq!(lint.args, vec!["--all-targets".to_owned()]);
         assert_eq!(lint.requires, vec!["cargo".to_owned()]);
         assert_eq!(lint.env.get("FOO").map(String::as_str), Some("bar"));
-        let kind = StepKind::Builtin {
-            tool: "clippy".to_owned(),
-        };
-        assert_eq!(lint.kind, kind);
+        assert_eq!(lint.kind, builtin_kind("clippy"));
+    }
+
+    fn builtin_kind(tool: &str) -> StepKind {
+        StepKind::Builtin {
+            tool: tool.to_owned(),
+        }
     }
 }

@@ -32,14 +32,25 @@ pub fn canonicalize_or_lexical(path: &Path) -> PathBuf {
     }
 }
 
+enum WindowsExtendedPrefix<'a> {
+    Unc(&'a str),
+    Standard(&'a str),
+}
+
+fn strip_windows_extended_prefix(text: &str) -> Option<WindowsExtendedPrefix<'_>> {
+    if let Some(rest) = text.strip_prefix(WINDOWS_EXTENDED_UNC_PREFIX) {
+        return Some(WindowsExtendedPrefix::Unc(rest));
+    }
+    text.strip_prefix(WINDOWS_EXTENDED_PREFIX)
+        .map(WindowsExtendedPrefix::Standard)
+}
+
 fn split_root_prefix(raw: &str) -> (&'static str, String) {
-    if let Some(rest) = raw.strip_prefix(WINDOWS_EXTENDED_UNC_PREFIX) {
-        return ("//", rest.replace('\\', "/"));
+    match strip_windows_extended_prefix(raw) {
+        Some(WindowsExtendedPrefix::Unc(rest)) => ("//", rest.replace('\\', "/")),
+        Some(WindowsExtendedPrefix::Standard(rest)) => ("", rest.replace('\\', "/")),
+        None => split_slash_prefix(raw.replace('\\', "/")),
     }
-    if let Some(rest) = raw.strip_prefix(WINDOWS_EXTENDED_PREFIX) {
-        return ("", rest.replace('\\', "/"));
-    }
-    split_slash_prefix(raw.replace('\\', "/"))
 }
 
 fn split_slash_prefix(slashed: String) -> (&'static str, String) {
@@ -99,11 +110,9 @@ fn strip_windows_extended_path(path: &Path) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path.to_path_buf();
     };
-    if let Some(rest) = text.strip_prefix(WINDOWS_EXTENDED_UNC_PREFIX) {
-        return PathBuf::from(format!(r"\\{rest}"));
+    match strip_windows_extended_prefix(text) {
+        Some(WindowsExtendedPrefix::Unc(rest)) => PathBuf::from(format!(r"\\{rest}")),
+        Some(WindowsExtendedPrefix::Standard(rest)) => PathBuf::from(rest),
+        None => path.to_path_buf(),
     }
-    if let Some(rest) = text.strip_prefix(WINDOWS_EXTENDED_PREFIX) {
-        return PathBuf::from(rest);
-    }
-    path.to_path_buf()
 }
