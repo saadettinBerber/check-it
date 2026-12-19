@@ -1,15 +1,16 @@
-//! Adapter for `cargo fmt --check` output and exit-code mapping.
+//! Adapter for `cargo fmt` checking, formatting, and output parsing.
 
 use std::path::Path;
 
-use check_it_core::{Finding, FindingKind, Location, Severity, StepSpec, ToolOutcome};
+use check_it_core::{Finding, FindingKind, FormatMode, Location, Severity, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 
 use crate::context::{
     AdapterContext, apply_step_env, concise_failure_message, env_error, relative_to_workspace,
 };
 
-const DEFAULT_ARGS: &[&str] = &["fmt", "--all", "--", "--check"];
+const DEFAULT_CHECK_ARGS: &[&str] = &["fmt", "--all", "--", "--check"];
+const DEFAULT_APPLY_ARGS: &[&str] = &["fmt", "--all"];
 const DIFF_PREFIX: &str = "Diff in ";
 const FORMAT_HINT: &str = "check-it --format";
 const TOOL_NAME: &str = "rustfmt";
@@ -25,7 +26,10 @@ pub fn run_rustfmt(
         Ok(output) => output,
         Err(err) => return env_error(TOOL_NAME, err.to_string()),
     };
-    classify_output(&output, &ctx.workspace_root)
+    match ctx.format_mode {
+        FormatMode::CheckOnly => classify_check_output(&output, &ctx.workspace_root),
+        FormatMode::Apply => classify_apply_output(&output),
+    }
 }
 
 /// Parses `Diff in <path>:<line>:` lines from `rustfmt` output relative to `workspace_root`.
@@ -37,22 +41,56 @@ pub fn parse_rustfmt_output(output: &str, workspace_root: &Path) -> Vec<Finding>
 }
 
 fn build_command_spec(step: &StepSpec, ctx: &AdapterContext) -> CommandSpec {
-    let spec = CommandSpec::new("cargo").current_dir(&ctx.workspace_root);
-    let spec = if step.args.is_empty() {
-        spec.args(DEFAULT_ARGS)
-    } else {
-        spec.args(&step.args)
-    };
+    let args = resolve_args(&step.args, ctx.format_mode);
+    let spec = CommandSpec::new("cargo")
+        .current_dir(&ctx.workspace_root)
+        .args(args);
     apply_step_env(spec, step)
 }
 
-fn classify_output(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome {
+fn resolve_args(step_args: &[String], mode: FormatMode) -> Vec<String> {
+    match (step_args.is_empty(), mode) {
+        (true, FormatMode::CheckOnly) => owned_args(DEFAULT_CHECK_ARGS),
+        (true, FormatMode::Apply) => owned_args(DEFAULT_APPLY_ARGS),
+        (false, FormatMode::CheckOnly) => step_args.to_vec(),
+        (false, FormatMode::Apply) => strip_check_flag(step_args),
+    }
+}
+
+fn owned_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+fn strip_check_flag(step_args: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = step_args
+        .iter()
+        .filter(|arg| arg.as_str() != "--check")
+        .cloned()
+        .collect();
+    if args.last().map(String::as_str) == Some("--") {
+        args.pop();
+    }
+    args
+}
+
+fn classify_check_output(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome {
     if output.exit_code == 0 {
         return ToolOutcome::Findings(Vec::new());
     }
     if output.exit_code == 1 {
         return handle_diff_exit(output, workspace_root);
     }
+    exit_status_error(output)
+}
+
+fn classify_apply_output(output: &CommandOutput) -> ToolOutcome {
+    if output.exit_code == 0 {
+        return ToolOutcome::Findings(Vec::new());
+    }
+    exit_status_error(output)
+}
+
+fn exit_status_error(output: &CommandOutput) -> ToolOutcome {
     let fallback = format!("rustfmt exited with status {}", output.exit_code);
     env_error(TOOL_NAME, concise_failure_message(output, fallback))
 }
