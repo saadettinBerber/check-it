@@ -248,3 +248,80 @@ fn assert_dir_marker_selects_flow(rel_dir: &str, expected: &FlowSpec) {
     assert_eq!(layers[0].origin, LayerOrigin::Embedded);
     assert_eq!(layers[0].flows.get("check"), Some(expected));
 }
+
+#[test]
+fn embedded_defaults_include_rust_and_java_final_flows() {
+    let embedded = embedded_default_layer();
+    let rust_final = serial_flow(&["cargo-mutants"]);
+    let java_final = serial_flow(&["pit", "error-prone"]);
+    assert_eq!(embedded.flows.get("rust-final"), Some(&rust_final));
+    assert_eq!(embedded.flows.get("java-final"), Some(&java_final));
+    assert_eq!(embedded.flows.get("final"), Some(&rust_final));
+    assert_step_requires(
+        &embedded,
+        "cargo-mutants",
+        &["cargo", "cargo-mutants", "git"],
+    );
+    assert_step_requires(&embedded, "pit", &["mvn"]);
+    assert_step_requires(&embedded, "error-prone", &["java", "javac", "mvn"]);
+}
+
+#[test]
+fn selects_java_final_flow_for_maven_gradle_and_java_markers() {
+    let java_final = serial_flow(&["pit", "error-prone"]);
+    let rust_final = serial_flow(&["cargo-mutants"]);
+    for marker in ["pom.xml", "build.gradle", "build.gradle.kts"] {
+        assert_marker_selects_final_flow(&[marker], &java_final);
+    }
+    assert_dir_marker_selects_final_flow("src/main/java", &java_final);
+    assert_marker_selects_final_flow(&["Cargo.toml", "pom.xml"], &rust_final);
+    assert_marker_selects_final_flow(&[], &rust_final);
+    assert_user_final_flow_overrides_embedded();
+}
+
+fn serial_flow(steps: &[&str]) -> FlowSpec {
+    FlowSpec {
+        groups: vec![FlowGroup::Serial(
+            steps.iter().map(|s| (*s).to_owned()).collect(),
+        )],
+        diff_scoped: true,
+    }
+}
+
+fn assert_step_requires(layer: &ConfigLayer, step: &str, expected: &[&str]) {
+    let reqs = expected.iter().map(|item| (*item).to_owned()).collect();
+    assert_eq!(layer.steps[step].requires, Some(reqs));
+}
+
+fn assert_marker_selects_final_flow(files: &[&str], expected: &FlowSpec) {
+    let fixture = TempLayerFixture::new();
+    for file in files {
+        fixture.write(LayerFile::Project(file), "");
+    }
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
+    assert_eq!(layers[0].flows.get("final"), Some(expected));
+}
+
+fn assert_dir_marker_selects_final_flow(rel_dir: &str, expected: &FlowSpec) {
+    let fixture = TempLayerFixture::new();
+    std::fs::create_dir_all(fixture.paths.project_root.join(rel_dir)).expect("create marker dir");
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
+    assert_eq!(layers[0].flows.get("final"), Some(expected));
+}
+
+fn assert_user_final_flow_overrides_embedded() {
+    let fixture = TempLayerFixture::new();
+    fixture.write(LayerFile::Project("pom.xml"), "");
+    fixture.write(
+        LayerFile::Project(".check-it.yaml"),
+        "schema_version: 1\nflows:\n  final:\n    diff_scoped: true\n    serial: [\"error-prone\"]\n",
+    );
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    let merged = merge_layers(&layers).expect("merge layers");
+    assert_eq!(
+        merged.flows.get("final"),
+        Some(&serial_flow(&["error-prone"]))
+    );
+}

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use check_it_core::{FileDiff, LineRange};
-use check_it_git::{GitError, GitInspector};
+use check_it_git::{BaseBranch, GitError, GitInspector};
 use check_it_platform::{
     CommandOutput, CommandRunner, CommandSpec, PlatformError, SystemCommandRunner,
     canonicalize_or_lexical,
@@ -198,4 +198,118 @@ fn outside_git_repo_returns_not_a_repository_error() {
         err,
         GitError::NotARepository { ref path } if path == temp.path()
     ));
+}
+
+#[test]
+fn resolves_explicit_base_branch_merge_base() {
+    let temp = TempDir::new().expect("tempdir");
+    init_repo(temp.path());
+    let base_sha = commit_file(temp.path(), "base.txt", "base\n");
+    run_git(temp.path(), &["checkout", "-b", "topic"]);
+    commit_file(temp.path(), "topic.txt", "topic\n");
+
+    let resolved = inspector()
+        .resolve_base_branch(temp.path(), Some("main"))
+        .expect("explicit base branch resolves");
+
+    assert_eq!(
+        resolved,
+        BaseBranch {
+            reference: "main".to_owned(),
+            sha: base_sha,
+        }
+    );
+    let err = inspector()
+        .resolve_base_branch(temp.path(), Some("missing-branch"))
+        .expect_err("invalid explicit branch fails");
+    assert!(matches!(
+        err,
+        GitError::InvalidRevision { ref rev } if rev == "missing-branch"
+    ));
+    let outside = TempDir::new().expect("outside tempdir");
+    let not_repo = inspector()
+        .resolve_base_branch(outside.path(), Some("main"))
+        .expect_err("outside repo fails");
+    assert!(matches!(not_repo, GitError::NotARepository { .. }));
+}
+
+#[test]
+fn auto_detects_default_base_branch_or_returns_no_base_branch() {
+    let temp = TempDir::new().expect("tempdir");
+    init_repo(temp.path());
+    let base_sha = commit_file(temp.path(), "base.txt", "base\n");
+    run_git(temp.path(), &["checkout", "-b", "topic"]);
+    commit_file(temp.path(), "topic.txt", "topic\n");
+    assert_resolved_default(temp.path(), "main", &base_sha);
+    run_git(temp.path(), &["branch", "-m", "main", "master"]);
+    assert_resolved_default(temp.path(), "master", &base_sha);
+    run_git(
+        temp.path(),
+        &["update-ref", "refs/remotes/origin/main", &base_sha],
+    );
+    run_git(
+        temp.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    assert_resolved_default(temp.path(), "origin/HEAD", &base_sha);
+    run_git(
+        temp.path(),
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    run_git(temp.path(), &["branch", "-D", "master"]);
+    let err = inspector()
+        .resolve_base_branch(temp.path(), None)
+        .expect_err("missing default branch fails");
+    assert!(matches!(err, GitError::NoBaseBranch));
+}
+
+#[test]
+fn resolve_base_branch_handles_unborn_head_cleanly() {
+    let temp = TempDir::new().expect("tempdir");
+    init_repo(temp.path());
+
+    let err = inspector()
+        .resolve_base_branch(temp.path(), None)
+        .expect_err("unborn HEAD fails cleanly");
+
+    assert!(matches!(err, GitError::InvalidRevision { ref rev } if rev == "HEAD"));
+}
+
+#[test]
+fn diff_scope_disables_rename_detection() {
+    let temp = TempDir::new().expect("tempdir");
+    init_committed_repo(
+        temp.path(),
+        "old.rs",
+        "fn keep_line_one() {}\nfn keep_line_two() {}\nfn keep_line_three() {}\n",
+    );
+    run_git(temp.path(), &["mv", "old.rs", "new.rs"]);
+    commit_all(temp.path(), "rename old.rs to new.rs");
+
+    let scope = inspector()
+        .diff_scope(temp.path(), "HEAD~1")
+        .expect("scope without rename detection");
+
+    assert_eq!(
+        scope.get("new.rs"),
+        Some(&FileDiff::Tracked(vec![range(1, 3)]))
+    );
+    assert_eq!(scope.get("old.rs"), None);
+}
+
+fn assert_resolved_default(root: &Path, expected_ref: &str, expected_sha: &str) {
+    let resolved = inspector()
+        .resolve_base_branch(root, None)
+        .expect("default base branch resolves");
+    assert_eq!(
+        resolved,
+        BaseBranch {
+            reference: expected_ref.to_owned(),
+            sha: expected_sha.to_owned(),
+        }
+    );
 }
