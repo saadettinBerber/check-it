@@ -4,22 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use check_it_adapters::doctor::{DoctorReport, DoctorRequest, JarCheck, JarHealth, run_doctor};
+use check_it_adapters::legacy_java_check_dir;
 use check_it_adapters::tool_catalog::{
     CHECKSTYLE_JAR, DATAFLOW_ERRORPRONE_JAR, ERROR_PRONE_CORE_JAR, GOOGLE_JAVA_FORMAT_JAR,
     MANAGED_JARS, ManagedJar, PITEST_JUNIT5_JAR,
 };
-use check_it_config::resolve_layer_file;
+use check_it_config::resolve_layer_files;
 use check_it_core::{EffectiveConfig, FlowGroup, LayerOrigin, StepKind, StepSpec, merge_layers};
-use check_it_git::{GitInspector, GitRepoInfo};
+use check_it_git::GitInspector;
 use check_it_platform::{CommandRunner, PlatformDirs, SystemCommandRunner, find_executable};
 
 use crate::cli::{CliRequest, DoctorOptions};
 use crate::pipeline::{
-    PipelineOutput, load_config_layers, project_root_for, resolve_cwd, resolve_platform_dirs,
+    PipelineOutput, layer_paths_for, load_config_layers, project_root_for, resolve_cwd,
+    resolve_platform_dirs,
 };
 use crate::preflight::layer_label;
 
-const LEGACY_JAVA_CHECK_DIR: &str = ".local/share/java-check";
 const ACTIVE_FLOWS: [&str; 2] = ["check", "final"];
 
 /// Injectable runtime boundary for running doctor checks in tests.
@@ -85,7 +86,8 @@ fn build_doctor_context(
     let project_root = project_root_for(&cwd, repo.as_ref());
     let layers = load_config_layers(&dirs, &project_root, repo.as_ref())?;
     let effective = merge_layers(&layers).map_err(|err| err.to_string())?;
-    let layer_files = collect_layer_files(&dirs, &project_root, repo.as_ref())?;
+    let layer_paths = layer_paths_for(&dirs, &project_root, repo.as_ref());
+    let layer_files = resolve_layer_files(&layer_paths).map_err(|err| err.to_string())?;
     let input = DoctorRequestInput {
         dirs: &dirs,
         effective: &effective,
@@ -108,44 +110,6 @@ fn doctor_dirs(request: &CliRequest, data_dir_override: Option<&Path>) -> Platfo
     dirs
 }
 
-fn collect_layer_files(
-    dirs: &PlatformDirs,
-    project_root: &Path,
-    repo: Option<&GitRepoInfo>,
-) -> Result<Vec<(LayerOrigin, Option<PathBuf>)>, String> {
-    let slots = doctor_layer_slots(dirs, project_root, repo);
-    let mut resolved = Vec::with_capacity(slots.len());
-    for (dir, stem, origin) in slots {
-        let path = resolve_layer_file(dir, stem, origin).map_err(|err| err.to_string())?;
-        resolved.push((origin, path));
-    }
-    Ok(resolved)
-}
-
-fn doctor_layer_slots<'a>(
-    dirs: &'a PlatformDirs,
-    project_root: &'a Path,
-    repo: Option<&'a GitRepoInfo>,
-) -> Vec<(&'a Path, &'static str, LayerOrigin)> {
-    let mut slots = vec![
-        (dirs.config_dir.as_path(), "config", LayerOrigin::Global),
-        (project_root, ".check-it", LayerOrigin::Project),
-    ];
-    if let Some(info) = repo {
-        slots.push((
-            info.git_dir.as_path(),
-            "check-it",
-            LayerOrigin::WorktreeGitDir,
-        ));
-        slots.push((
-            info.worktree_root.as_path(),
-            ".check-it.local",
-            LayerOrigin::WorktreeLocal,
-        ));
-    }
-    slots
-}
-
 fn build_doctor_request(input: &DoctorRequestInput<'_>) -> DoctorRequest {
     let steps = select_steps(input.effective, input.options);
     let managed_jars = match input.jars_override {
@@ -154,7 +118,7 @@ fn build_doctor_request(input: &DoctorRequestInput<'_>) -> DoctorRequest {
     };
     DoctorRequest {
         data_dir: input.dirs.data_dir.clone(),
-        legacy_dir: resolve_legacy_dir(),
+        legacy_dir: legacy_java_check_dir(),
         step_env: collect_step_env(&steps),
         required_tools: collect_required_tools(&steps),
         managed_jars,
@@ -241,12 +205,6 @@ fn jars_for_builtin_tool(tool: &str) -> &'static [ManagedJar] {
         "pit" => &[PITEST_JUNIT5_JAR],
         _ => &[],
     }
-}
-
-fn resolve_legacy_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(LEGACY_JAVA_CHECK_DIR))
 }
 
 fn render_doctor_report(ctx: &DoctorContext, report: &DoctorReport) -> String {

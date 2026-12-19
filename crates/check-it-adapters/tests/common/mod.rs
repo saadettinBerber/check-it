@@ -1,11 +1,12 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use check_it_adapters::AdapterContext;
-use check_it_core::{Finding, LayerOrigin, StepKind, StepSpec, ToolOutcome};
+use check_it_core::{DiffScope, FileDiff, Finding, LayerOrigin, StepKind, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, PlatformError};
 
 type Responder = Box<dyn Fn(&CommandSpec) -> Result<CommandOutput, PlatformError> + Send + Sync>;
@@ -110,4 +111,19 @@ pub fn assert_env_error(outcome: ToolOutcome, expected_tool: &str, needle: &str)
         ),
         "expected env error for '{expected_tool}' containing '{needle}', got {outcome:?}"
     );
+}
+
+pub fn write_file(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    fs::write(path, content).expect("write fixture file");
+}
+
+pub fn whole_file_scope(paths: &[&str]) -> DiffScope {
+    let mut scope = DiffScope::new();
+    for path in paths {
+        scope.insert(*path, FileDiff::WholeFile).expect("insert");
+    }
+    scope
 }

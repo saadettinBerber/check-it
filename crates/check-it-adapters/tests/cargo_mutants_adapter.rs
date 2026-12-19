@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 use common::{
     RecordingRunner, args_of, assert_env_error, builtin_step, command_output, context_at,
-    unwrap_scoped_findings,
+    unwrap_scoped_findings, whole_file_scope, write_file,
 };
 
 const SAMPLE_DIFF: &str = "\
@@ -70,7 +70,7 @@ fn builds_synthetic_untracked_diff_without_dev_null() {
         &ctx.workspace_root.join("src/new_mod.rs"),
         "pub fn f() -> u8 {\n    1\n}\n",
     );
-    ctx.diff_scope = Some(whole_file_scope("src/new_mod.rs"));
+    ctx.diff_scope = Some(whole_file_scope(&["src/new_mod.rs"]));
     let captured = Arc::new(Mutex::new(String::new()));
     let runner = capturing_runner(Arc::clone(&captured));
 
@@ -149,12 +149,6 @@ fn tracked_scope(path: &str) -> DiffScope {
     scope
 }
 
-fn whole_file_scope(path: &str) -> DiffScope {
-    let mut scope = DiffScope::new();
-    scope.insert(path, FileDiff::WholeFile).expect("insert");
-    scope
-}
-
 fn seed_stale_mutants_out(check_it_dir: &Path) {
     write_file(
         &check_it_dir.join("mutants.out/missed.txt"),
@@ -225,13 +219,18 @@ fn flag_value(spec: &CommandSpec, flag: &str) -> Option<PathBuf> {
 
 fn assert_missed_mutant_findings(findings: &[Finding]) {
     assert_eq!(findings.len(), 2);
-    assert_eq!(findings[0].tool, "cargo-mutants");
-    assert_eq!(findings[0].rule, "cargo-mutants");
-    assert_eq!(findings[0].severity, Severity::Warning);
-    assert_eq!(findings[0].kind, FindingKind::Rule);
-    assert_eq!(findings[0].location.path(), "src/lib.rs");
-    assert_eq!(findings[0].location.line(), Some(2));
-    assert!(findings[0].message.contains("replace + with - in add"));
+    for (finding, expected_msg) in findings
+        .iter()
+        .zip(["replace + with - in add", "replace + with * in add"])
+    {
+        assert_eq!(finding.tool, "cargo-mutants");
+        assert_eq!(finding.rule, "cargo-mutants");
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.kind, FindingKind::Rule);
+        assert_eq!(finding.location.path(), "src/lib.rs");
+        assert_eq!(finding.location.line(), Some(2));
+        assert!(finding.message.contains(expected_msg));
+    }
 }
 
 fn assert_baseline_and_mutants_calls(calls: &[CommandSpec], expected_base: &str) {
@@ -288,11 +287,4 @@ fn read_log(ctx: &AdapterContext, file_name: &str) -> String {
         .join("check-it")
         .join(file_name);
     fs::read_to_string(path).expect("read log file")
-}
-
-fn write_file(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create parent dirs");
-    }
-    fs::write(path, content).expect("write fixture file");
 }

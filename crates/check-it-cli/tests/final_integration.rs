@@ -270,7 +270,10 @@ fn assert_strict_rust_final(env: &FinalEnv, missed: &Path) {
         .output()
         .expect("run final --strict");
     assert_eq!(strict.status.code(), Some(1), "{}", stderr_str(&strict));
+    assert_eq!(stderr_str(&strict), "");
     assert!(stdout_str(&strict).contains("WARNING [cargo-mutants]"));
+    let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
+    assert_eq!(logs.len(), 1, "--strict must not write a new warning log");
 }
 
 fn setup_java_feature_repo() -> FinalEnv {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use check_it_platform::{CommandRunner, CommandSpec};
 
-use crate::context::concise_failure_message;
+use crate::context::{TempFileGuard, concise_failure_message, non_empty_env};
 use crate::sha256::sha256_file_hex;
 use crate::tool_catalog::{MANAGED_JARS, ManagedJar};
 
@@ -214,13 +214,6 @@ fn verify_all_jars(request: &DoctorRequest) -> Vec<(ManagedJar, JarHealth)> {
         .collect()
 }
 
-fn non_empty_env<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    env.get(key)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
 fn verify_env_override(jar: &ManagedJar, path: PathBuf) -> JarHealth {
     if !path.is_file() {
         return JarHealth::EnvOverrideInvalid {
@@ -270,11 +263,11 @@ fn download_and_install(
     fs::create_dir_all(data_dir)
         .map_err(|err| format!("failed to create data dir {}: {err}", data_dir.display()))?;
     let part_path = data_dir.join(next_part_name(jar.file_name));
-    let mut guard = PartFileGuard::new(&part_path);
-    run_curl_download(jar, &part_path, runner)?;
-    verify_downloaded_digest(jar, &part_path)?;
+    let mut guard = TempFileGuard::new(part_path);
+    run_curl_download(jar, guard.path(), runner)?;
+    verify_downloaded_digest(jar, guard.path())?;
     let dest = data_dir.join(jar.file_name);
-    fs::rename(&part_path, &dest).map_err(|err| {
+    fs::rename(guard.path(), &dest).map_err(|err| {
         format!(
             "failed to install {} to {}: {err}",
             jar.file_name,
@@ -436,27 +429,4 @@ fn override_invalid_message(jar: &ManagedJar, path: &Path, reason: &str) -> Stri
 fn next_part_name(file_name: &str) -> String {
     let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{file_name}.{}.{seq}.part", std::process::id())
-}
-
-struct PartFileGuard<'a> {
-    path: &'a Path,
-    active: bool,
-}
-
-impl<'a> PartFileGuard<'a> {
-    fn new(path: &'a Path) -> Self {
-        Self { path, active: true }
-    }
-
-    fn disarm(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for PartFileGuard<'_> {
-    fn drop(&mut self) {
-        if self.active && fs::remove_file(self.path).is_err() {
-            // Preserve the primary download or verification error over cleanup failure.
-        }
-    }
 }

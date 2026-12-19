@@ -1,17 +1,17 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use check_it_adapters::AdapterContext;
 use check_it_adapters::error_prone::run_error_prone;
-use check_it_core::{DiffScope, FileDiff, Finding, FindingKind, PlanStep, ScopeMode, Severity};
+use check_it_core::{Finding, FindingKind, PlanStep, ScopeMode, Severity};
 use check_it_platform::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
     RecordingRunner, args_of, assert_env_error, builtin_step, command_output, context_at,
-    unwrap_scoped_findings,
+    unwrap_scoped_findings, whole_file_scope, write_file,
 };
 
 const CORE_JAR: &str = "error_prone_core-2.52.0-with-dependencies.jar";
@@ -141,8 +141,15 @@ fn assert_ep_findings(findings: &[Finding]) {
         "mod-a/src/main/java/com/example/A.java"
     );
     assert_eq!(findings[0].location.line(), Some(7));
+    assert_eq!(findings[1].tool, "error-prone");
     assert_eq!(findings[1].rule, "UnusedVariable");
     assert_eq!(findings[1].severity, Severity::Warning);
+    assert_eq!(findings[1].kind, FindingKind::Rule);
+    assert_eq!(
+        findings[1].location.path(),
+        "mod-b/src/main/java/com/example/B.java"
+    );
+    assert_eq!(findings[1].location.line(), Some(9));
 }
 
 fn assert_maven_and_javac_calls(calls: &[CommandSpec]) {
@@ -226,24 +233,9 @@ fn seed_ep_jars(ctx: &AdapterContext) {
     write_file(&ctx.data_dir.join(DATAFLOW_JAR), "jar");
 }
 
-fn whole_file_scope(paths: &[&str]) -> DiffScope {
-    let mut scope = DiffScope::new();
-    for path in paths {
-        scope.insert(*path, FileDiff::WholeFile).expect("insert");
-    }
-    scope
-}
-
 fn ep_step() -> PlanStep {
     PlanStep {
         step: builtin_step("error-prone"),
         scope_mode: ScopeMode::ChangedLines,
     }
-}
-
-fn write_file(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create parent dirs");
-    }
-    fs::write(path, content).expect("write fixture file");
 }

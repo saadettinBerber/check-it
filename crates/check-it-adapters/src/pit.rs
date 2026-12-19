@@ -2,22 +2,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use check_it_core::{
-    DiffScope, Finding, FindingKind, Location, PlanStep, Severity, StepSpec, ToolOutcome,
-};
-use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
+use check_it_core::{Finding, FindingKind, Location, PlanStep, Severity, StepSpec, ToolOutcome};
+use check_it_platform::{CommandRunner, CommandSpec};
 
 use crate::context::{
-    AdapterContext, JarLookup, apply_step_env, concise_failure_message, env_error,
-    legacy_java_check_dir, resolve_check_it_dir, resolve_tool_jar,
+    AdapterContext, ToolLog, env_error, resolve_catalog_jar, resolve_check_it_dir,
 };
-use crate::java_ast::{class_name_from_path, is_java_source, is_java_test_source};
+use crate::java_ast::{class_name_from_path, is_java_test_source};
+use crate::maven::{
+    JAVA_FINAL_LOG, build_mvn_command, group_changed_java_by_module, missing_jar_error, module_dir,
+    mvn_classpath_args, require_pom_xml,
+};
 use crate::tool_catalog::PITEST_JUNIT5_JAR;
 
 const TOOL_NAME: &str = "pit";
-const LOG_FILE: &str = "java-final.log";
 const PIT_GOAL: &str = "org.pitest:pitest-maven:1.30.2:mutationCoverage";
 const REPORT_REL: &str = "target/pit-reports/mutations.xml";
 
@@ -56,8 +56,9 @@ fn execute_pit(
     if grouped.is_empty() {
         return Ok(Vec::new());
     }
-    require_pom_xml(&ctx.workspace_root)?;
-    let pit_jar = resolve_pit_jar(step, &ctx.data_dir)?;
+    require_pom_xml(&ctx.workspace_root, TOOL_NAME)?;
+    let pit_jar = resolve_catalog_jar(&step.env, &ctx.data_dir, PITEST_JUNIT5_JAR)
+        .ok_or_else(|| missing_jar_error(TOOL_NAME, PITEST_JUNIT5_JAR))?;
     let module_targets = collect_module_targets(&ctx.workspace_root, &grouped);
     let combined = merge_targets(&module_targets);
     remove_stale_reports(&ctx.workspace_root, grouped.keys());
@@ -70,65 +71,6 @@ fn execute_pit(
     };
     run_maven_pit(&run, runner)?;
     collect_all_findings(&ctx.workspace_root, &module_targets)
-}
-
-fn require_pom_xml(workspace_root: &Path) -> Result<(), ToolOutcome> {
-    if workspace_root.join("pom.xml").is_file() {
-        Ok(())
-    } else {
-        Err(env_error(
-            TOOL_NAME,
-            "missing pom.xml in workspace root".to_owned(),
-        ))
-    }
-}
-
-fn resolve_pit_jar(step: &StepSpec, data_dir: &Path) -> Result<PathBuf, ToolOutcome> {
-    let legacy_dir = legacy_java_check_dir();
-    let lookup = JarLookup {
-        step_env: &step.env,
-        env_key: PITEST_JUNIT5_JAR.env_key,
-        jar_name: PITEST_JUNIT5_JAR.file_name,
-        data_dir,
-        legacy_dir: legacy_dir.as_deref(),
-    };
-    resolve_tool_jar(&lookup).ok_or_else(|| {
-        env_error(
-            TOOL_NAME,
-            format!(
-                "missing {}; set {}",
-                PITEST_JUNIT5_JAR.file_name, PITEST_JUNIT5_JAR.env_key
-            ),
-        )
-    })
-}
-
-fn group_changed_java_by_module(scope: Option<&DiffScope>) -> BTreeMap<String, Vec<String>> {
-    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (path, _) in scope.into_iter().flat_map(DiffScope::iter) {
-        if !is_java_source(path) {
-            continue;
-        }
-        let rel = normalize_relative_path(path);
-        grouped
-            .entry(module_of_java_path(&rel).to_owned())
-            .or_default()
-            .push(rel);
-    }
-    grouped
-}
-
-fn module_of_java_path(rel_path: &str) -> &str {
-    for segment in ["src/main/java/", "src/test/java/"] {
-        if rel_path.starts_with(segment) {
-            return "";
-        }
-        let needle = format!("/{segment}");
-        if let Some(pos) = rel_path.find(&needle) {
-            return &rel_path[..pos];
-        }
-    }
-    ""
 }
 
 fn collect_module_targets(
@@ -213,50 +155,25 @@ fn remove_stale_reports<'a>(workspace_root: &Path, modules: impl Iterator<Item =
 fn run_maven_pit(run: &PitRun<'_>, runner: &dyn CommandRunner) -> Result<(), ToolOutcome> {
     let spec = build_mvn_pit_command(run);
     let log_dir = resolve_check_it_dir(run.ctx);
-    let output = run_logged(&spec, &log_dir, runner)?;
+    let log = ToolLog {
+        tool: TOOL_NAME,
+        dir: &log_dir,
+        file: JAVA_FINAL_LOG,
+    };
+    let output = log.run(&spec, runner)?;
     if output.exit_code != 0 {
         let fallback = format!("mvn pit exited with status {}", output.exit_code);
-        return Err(logged_failure(&log_dir, &output, fallback));
+        return Err(log.failure(&output, fallback));
     }
     Ok(())
 }
 
 fn build_mvn_pit_command(run: &PitRun<'_>) -> CommandSpec {
-    let mut args = mvn_base_args(run.grouped);
+    let mut args = mvn_classpath_args(run.grouped.keys().map(String::as_str));
     if !run.combined.classes.is_empty() {
         append_pit_args(&mut args, run.combined, run.pit_jar);
     }
-    apply_step_env(
-        CommandSpec::new("mvn")
-            .current_dir(&run.ctx.workspace_root)
-            .args(args),
-        run.step,
-    )
-}
-
-fn mvn_base_args(grouped: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    let mut args = vec!["-q".to_owned()];
-    append_project_list(&mut args, grouped);
-    args.extend(
-        [
-            "-am",
-            "process-test-classes",
-            "dependency:build-classpath",
-            "-Dmdep.outputFile=target/classpath.txt",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    );
-    args
-}
-
-fn append_project_list(args: &mut Vec<String>, grouped: &BTreeMap<String, Vec<String>>) {
-    if grouped.keys().any(String::is_empty) {
-        return;
-    }
-    let list: Vec<&str> = grouped.keys().map(String::as_str).collect();
-    args.push("-pl".to_owned());
-    args.push(list.join(","));
+    build_mvn_command(run.step, &run.ctx.workspace_root, args)
 }
 
 fn append_pit_args(args: &mut Vec<String>, targets: &PitTargets, pit_jar: &Path) {
@@ -456,43 +373,4 @@ fn make_finding(rel_path: String, line: usize, message: String) -> Option<Findin
         message,
         end_line: None,
     })
-}
-
-fn module_dir(root: &Path, module: &str) -> PathBuf {
-    if module.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(module)
-    }
-}
-
-fn run_logged(
-    spec: &CommandSpec,
-    log_dir: &Path,
-    runner: &dyn CommandRunner,
-) -> Result<CommandOutput, ToolOutcome> {
-    runner.run(spec).map_err(|err| {
-        let msg = err.to_string();
-        write_log(log_dir, &msg);
-        env_error(TOOL_NAME, msg)
-    })
-}
-
-fn logged_failure(log_dir: &Path, output: &CommandOutput, fallback: String) -> ToolOutcome {
-    write_log(log_dir, &combined_output(output));
-    env_error(TOOL_NAME, concise_failure_message(output, fallback))
-}
-
-fn combined_output(output: &CommandOutput) -> String {
-    match (output.stdout.is_empty(), output.stderr.is_empty()) {
-        (true, _) => output.stderr.clone(),
-        (_, true) => output.stdout.clone(),
-        (false, false) => format!("{}\n{}", output.stdout, output.stderr),
-    }
-}
-
-fn write_log(log_dir: &Path, content: &str) {
-    if fs::create_dir_all(log_dir).is_ok() && fs::write(log_dir.join(LOG_FILE), content).is_err() {
-        // Preserve the primary tool error when diagnostic logging fails.
-    }
 }

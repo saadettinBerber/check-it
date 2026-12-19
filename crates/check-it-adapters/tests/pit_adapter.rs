@@ -5,13 +5,13 @@ use std::path::Path;
 
 use check_it_adapters::AdapterContext;
 use check_it_adapters::pit::run_pit;
-use check_it_core::{DiffScope, FileDiff, Finding, FindingKind, PlanStep, ScopeMode, Severity};
+use check_it_core::{Finding, FindingKind, PlanStep, ScopeMode, Severity};
 use check_it_platform::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
     RecordingRunner, args_of, assert_env_error, builtin_step, command_output, context_at,
-    unwrap_scoped_findings,
+    unwrap_scoped_findings, whole_file_scope, write_file,
 };
 
 const PIT_JUNIT5_JAR: &str = "pitest-junit5-plugin-1.2.3.jar";
@@ -234,24 +234,9 @@ fn setup_pit_workspace(tmp: &TempDir) -> AdapterContext {
     ctx
 }
 
-fn whole_file_scope(paths: &[&str]) -> DiffScope {
-    let mut scope = DiffScope::new();
-    for path in paths {
-        scope.insert(*path, FileDiff::WholeFile).expect("insert");
-    }
-    scope
-}
-
 fn pit_step() -> PlanStep {
     PlanStep {
         step: builtin_step("pit"),
         scope_mode: ScopeMode::ChangedLines,
     }
-}
-
-fn write_file(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create parent dirs");
-    }
-    fs::write(path, content).expect("write fixture file");
 }

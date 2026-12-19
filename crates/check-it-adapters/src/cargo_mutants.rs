@@ -1,17 +1,17 @@
 //! Adapter for `cargo-mutants` differential mutation testing.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use check_it_core::{
     DiffScope, FileDiff, Finding, FindingKind, Location, PlanStep, Severity, StepSpec, ToolOutcome,
 };
-use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
+use check_it_platform::{CommandRunner, CommandSpec, normalize_relative_path};
 
 use crate::context::{
-    AdapterContext, apply_step_env, concise_failure_message, env_error, relative_to_workspace,
-    resolve_check_it_dir,
+    AdapterContext, TempFileGuard, ToolLog, apply_step_env, env_error, parse_positive_usize,
+    relative_to_workspace, resolve_check_it_dir,
 };
 
 const TOOL_NAME: &str = "cargo-mutants";
@@ -23,6 +23,7 @@ struct MutantsCtx<'a> {
     step: &'a StepSpec,
     ctx: &'a AdapterContext,
     check_it_dir: &'a Path,
+    log: ToolLog<'a>,
 }
 
 /// Runs baseline workspace tests and `cargo mutants` against changed Rust files.
@@ -47,6 +48,11 @@ fn execute_mutants(
         step,
         ctx,
         check_it_dir: &check_it_dir,
+        log: ToolLog {
+            tool: TOOL_NAME,
+            dir: &check_it_dir,
+            file: LOG_FILE,
+        },
     };
     run_baseline_tests(&run, runner)?;
     let combined_diff = build_combined_diff(&run, runner)?;
@@ -55,7 +61,7 @@ fn execute_mutants(
     }
     let diff_guard = write_temp_diff(&check_it_dir, &combined_diff)?;
     clean_stale_mutants_out(&check_it_dir)?;
-    run_mutants_command(&run, &diff_guard.path, runner)?;
+    run_mutants_command(&run, diff_guard.path(), runner)?;
     read_missed_findings(&check_it_dir, &ctx.workspace_root)
 }
 
@@ -66,13 +72,13 @@ fn run_baseline_tests(run: &MutantsCtx<'_>, runner: &dyn CommandRunner) -> Resul
             .args(["test", "--workspace"]),
         run.step,
     );
-    let output = run_logged(&spec, run.check_it_dir, runner)?;
+    let output = run.log.run(&spec, runner)?;
     if output.exit_code != 0 {
         let fallback = format!(
             "cargo test --workspace exited with status {}",
             output.exit_code
         );
-        return Err(logged_failure(run.check_it_dir, &output, fallback));
+        return Err(run.log.failure(&output, fallback));
     }
     Ok(())
 }
@@ -95,10 +101,10 @@ fn run_tracked_git_diff(
     runner: &dyn CommandRunner,
 ) -> Result<String, ToolOutcome> {
     let spec = build_git_diff_command(run);
-    let output = run_logged(&spec, run.check_it_dir, runner)?;
+    let output = run.log.run(&spec, runner)?;
     if output.exit_code != 0 {
         let fallback = format!("git diff exited with status {}", output.exit_code);
-        return Err(logged_failure(run.check_it_dir, &output, fallback));
+        return Err(run.log.failure(&output, fallback));
     }
     Ok(output.stdout)
 }
@@ -187,7 +193,7 @@ fn write_temp_diff(dir: &Path, content: &str) -> Result<TempFileGuard, ToolOutco
     let path = dir.join(format!("mutants-{}-{seq}.diff", std::process::id()));
     fs::write(&path, content)
         .map_err(|err| env_error(TOOL_NAME, format!("failed to write temp diff: {err}")))?;
-    Ok(TempFileGuard { path })
+    Ok(TempFileGuard::new(path))
 }
 
 fn clean_stale_mutants_out(check_it_dir: &Path) -> Result<(), ToolOutcome> {
@@ -208,10 +214,10 @@ fn run_mutants_command(
     runner: &dyn CommandRunner,
 ) -> Result<(), ToolOutcome> {
     let spec = build_mutants_command(run, diff_path);
-    let output = run_logged(&spec, run.check_it_dir, runner)?;
+    let output = run.log.run(&spec, runner)?;
     if !matches!(output.exit_code, 0 | 2 | 3) {
         let fallback = format!("cargo mutants exited with status {}", output.exit_code);
-        return Err(logged_failure(run.check_it_dir, &output, fallback));
+        return Err(run.log.failure(&output, fallback));
     }
     Ok(())
 }
@@ -283,54 +289,4 @@ fn parse_file_and_line(prefix: &str) -> Option<(&str, usize)> {
         return Some((path, line_num));
     }
     Some((before_last, last_num))
-}
-
-fn parse_positive_usize(text: &str) -> Option<usize> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<usize>().ok().filter(|value| *value > 0)
-}
-
-fn run_logged(
-    spec: &CommandSpec,
-    log_dir: &Path,
-    runner: &dyn CommandRunner,
-) -> Result<CommandOutput, ToolOutcome> {
-    runner.run(spec).map_err(|err| {
-        let msg = err.to_string();
-        write_log(log_dir, &msg);
-        env_error(TOOL_NAME, msg)
-    })
-}
-
-fn logged_failure(log_dir: &Path, output: &CommandOutput, fallback: String) -> ToolOutcome {
-    write_log(log_dir, &combined_output(output));
-    env_error(TOOL_NAME, concise_failure_message(output, fallback))
-}
-
-fn combined_output(output: &CommandOutput) -> String {
-    match (output.stdout.is_empty(), output.stderr.is_empty()) {
-        (true, _) => output.stderr.clone(),
-        (_, true) => output.stdout.clone(),
-        (false, false) => format!("{}\n{}", output.stdout, output.stderr),
-    }
-}
-
-fn write_log(log_dir: &Path, content: &str) {
-    if fs::create_dir_all(log_dir).is_ok() && fs::write(log_dir.join(LOG_FILE), content).is_err() {
-        // Preserve the primary tool error when diagnostic logging fails.
-    }
-}
-
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if fs::remove_file(&self.path).is_err() {
-            // Best-effort cleanup of temp diff file.
-        }
-    }
 }

@@ -85,6 +85,19 @@ pub fn load_layers(paths: &LayerPaths, os: TargetOs) -> Result<Vec<ConfigLayer>,
     Ok(layers)
 }
 
+/// Resolves the optional config file path for every layer slot in discovery order.
+pub fn resolve_layer_files(
+    paths: &LayerPaths,
+) -> Result<Vec<(LayerOrigin, Option<PathBuf>)>, ConfigError> {
+    let slots = layer_slots(paths);
+    let mut resolved = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let path = resolve_layer_file(slot.dir, slot.stem, slot.origin)?;
+        resolved.push((slot.origin, path));
+    }
+    Ok(resolved)
+}
+
 /// Resolves at most one configuration file for `stem` (`yaml`, `yml`, or `json`) in `dir`.
 pub fn resolve_layer_file(
     dir: &Path,

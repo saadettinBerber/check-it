@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use check_it_core::{CoreError, DiffScope, FormatMode, StepSpec, ToolOutcome};
-use check_it_platform::{CommandOutput, CommandSpec, normalize_relative_path};
+use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
+
+use crate::tool_catalog::ManagedJar;
 
 const CHECK_IT_SUBDIR: &str = "check-it";
 const LEGACY_JAVA_CHECK_DIR: &str = ".local/share/java-check";
@@ -68,17 +70,20 @@ pub struct JarLookup<'a> {
 
 /// Resolves the first existing JAR path from `step_env[env_key]`, `data_dir`, then `legacy_dir`.
 pub fn resolve_tool_jar(lookup: &JarLookup<'_>) -> Option<PathBuf> {
-    let from_env = lookup
-        .step_env
-        .get(lookup.env_key)
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from);
+    let from_env = non_empty_env(lookup.step_env, lookup.env_key).map(PathBuf::from);
     let from_data = Some(lookup.data_dir.join(lookup.jar_name));
     let from_legacy = lookup.legacy_dir.map(|dir| dir.join(lookup.jar_name));
     [from_env, from_data, from_legacy]
         .into_iter()
         .flatten()
         .find(|path| path.is_file())
+}
+
+/// Returns the default legacy `java-check` JAR directory under the user's home directory.
+pub fn legacy_java_check_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(LEGACY_JAVA_CHECK_DIR))
 }
 
 /// Writes `content` to `dir/file_name` atomically, skipping the write when bytes already match.
@@ -123,10 +128,75 @@ pub(crate) fn relative_to_workspace(workspace_root: &Path, raw: &str) -> String 
     strip_workspace_prefix(&normalized, &root)
 }
 
-pub(crate) fn legacy_java_check_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(LEGACY_JAVA_CHECK_DIR))
+pub(crate) fn non_empty_env<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    env.get(key)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn resolve_catalog_jar(
+    step_env: &BTreeMap<String, String>,
+    data_dir: &Path,
+    jar: ManagedJar,
+) -> Option<PathBuf> {
+    let legacy_dir = legacy_java_check_dir();
+    let lookup = JarLookup {
+        step_env,
+        env_key: jar.env_key,
+        jar_name: jar.file_name,
+        data_dir,
+        legacy_dir: legacy_dir.as_deref(),
+    };
+    resolve_tool_jar(&lookup)
+}
+
+pub(crate) fn parse_positive_usize(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<usize>().ok().filter(|value| *value > 0)
+}
+
+pub(crate) struct ToolLog<'a> {
+    pub tool: &'a str,
+    pub dir: &'a Path,
+    pub file: &'a str,
+}
+
+impl ToolLog<'_> {
+    pub(crate) fn run(
+        &self,
+        spec: &CommandSpec,
+        runner: &dyn CommandRunner,
+    ) -> Result<CommandOutput, ToolOutcome> {
+        runner.run(spec).map_err(|err| {
+            let msg = err.to_string();
+            self.write(&msg);
+            env_error(self.tool, msg)
+        })
+    }
+
+    pub(crate) fn failure(&self, output: &CommandOutput, fallback: String) -> ToolOutcome {
+        self.write(&combined_output(output));
+        env_error(self.tool, concise_failure_message(output, fallback))
+    }
+
+    fn write(&self, content: &str) {
+        if fs::create_dir_all(self.dir).is_ok()
+            && fs::write(self.dir.join(self.file), content).is_err()
+        {
+            // Preserve the primary tool error when diagnostic logging fails.
+        }
+    }
+}
+
+fn combined_output(output: &CommandOutput) -> String {
+    match (output.stdout.is_empty(), output.stderr.is_empty()) {
+        (true, _) => output.stderr.clone(),
+        (_, true) => output.stdout.clone(),
+        (false, false) => format!("{}\n{}", output.stdout, output.stderr),
+    }
 }
 
 pub(crate) fn apply_step_env(spec: CommandSpec, step: &StepSpec) -> CommandSpec {
@@ -176,9 +246,9 @@ fn matches_existing_bytes(path: &Path, expected: &[u8]) -> bool {
 fn write_atomic(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<(), AdapterError> {
     let dest = dir.join(file_name);
     let temp = dir.join(next_temp_name(file_name));
-    let mut guard = TempFileGuard::new(&temp);
-    write_temp_file(&temp, bytes)?;
-    fs::rename(&temp, &dest).map_err(|source| io_error(&dest, source))?;
+    let mut guard = TempFileGuard::new(temp);
+    write_temp_file(guard.path(), bytes)?;
+    fs::rename(guard.path(), &dest).map_err(|source| io_error(&dest, source))?;
     guard.disarm();
     Ok(())
 }
@@ -193,25 +263,29 @@ fn write_temp_file(path: &Path, bytes: &[u8]) -> Result<(), AdapterError> {
         .map_err(|source| io_error(path, source))
 }
 
-struct TempFileGuard<'a> {
-    path: &'a Path,
+pub(crate) struct TempFileGuard {
+    path: PathBuf,
     active: bool,
 }
 
-impl<'a> TempFileGuard<'a> {
-    fn new(path: &'a Path) -> Self {
+impl TempFileGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self { path, active: true }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn disarm(&mut self) {
         self.active = false;
     }
 }
 
-impl Drop for TempFileGuard<'_> {
+impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if self.active && fs::remove_file(self.path).is_err() {
-            // Preserve the primary write or rename error over cleanup failure.
+        if self.active && fs::remove_file(&self.path).is_err() {
+            // Preserve the primary error over best-effort temporary file cleanup.
         }
     }
 }

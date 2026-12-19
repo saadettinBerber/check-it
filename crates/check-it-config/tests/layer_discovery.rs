@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use check_it_config::{LayerPaths, RepoPaths, embedded_default_layer, load_layers};
+use check_it_config::{
+    LayerPaths, RepoPaths, embedded_default_layer, load_layers, resolve_layer_files,
+};
 use check_it_core::{
     ConfigLayer, EnvPatch, FlowGroup, FlowSpec, LayerOrigin, ShadowRule, StepKind, merge_layers,
 };
@@ -108,7 +110,18 @@ fn discovers_layers_in_global_project_git_dir_local_order() {
     let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
     let origins: Vec<LayerOrigin> = layers.iter().map(|layer| layer.origin).collect();
     assert_eq!(origins, expected_order());
+    assert_all_user_layer_files_resolved(&fixture.paths);
     assert_embedded_defaults(&layers[0]);
+}
+
+fn assert_all_user_layer_files_resolved(paths: &LayerPaths) {
+    let resolved = resolve_layer_files(paths).expect("layer files should resolve");
+    assert_eq!(
+        resolved.len(),
+        4,
+        "expected four user layer slots in discovery order"
+    );
+    assert!(resolved.iter().all(|(_, path)| path.is_some()));
 }
 
 fn expected_order() -> Vec<LayerOrigin> {
@@ -202,11 +215,11 @@ fn selects_java_check_flow_for_maven_gradle_and_java_source_markers() {
     let java_flow = parallel_flow(&["google-java-format", "checkstyle", "law-of-demeter"]);
     let rust_flow = parallel_flow(&["rustfmt", "clippy"]);
     for marker in ["pom.xml", "build.gradle", "build.gradle.kts"] {
-        assert_marker_selects_flow(&[marker], &java_flow);
+        assert_marker_selects("check", &[marker], &java_flow);
     }
-    assert_dir_marker_selects_flow("src/main/java", &java_flow);
-    assert_marker_selects_flow(&["Cargo.toml", "pom.xml"], &rust_flow);
-    assert_marker_selects_flow(&[], &rust_flow);
+    assert_dir_marker_selects("check", "src/main/java", &java_flow);
+    assert_marker_selects("check", &["Cargo.toml", "pom.xml"], &rust_flow);
+    assert_marker_selects("check", &[], &rust_flow);
 }
 
 fn parallel_flow(steps: &[&str]) -> FlowSpec {
@@ -231,22 +244,22 @@ fn expected_shadow_rules() -> Vec<ShadowRule> {
     ]
 }
 
-fn assert_marker_selects_flow(files: &[&str], expected: &FlowSpec) {
+fn assert_marker_selects(flow_name: &str, files: &[&str], expected: &FlowSpec) {
     let fixture = TempLayerFixture::new();
     for file in files {
         fixture.write(LayerFile::Project(file), "");
     }
     let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
     assert_eq!(layers[0].origin, LayerOrigin::Embedded);
-    assert_eq!(layers[0].flows.get("check"), Some(expected));
+    assert_eq!(layers[0].flows.get(flow_name), Some(expected));
 }
 
-fn assert_dir_marker_selects_flow(rel_dir: &str, expected: &FlowSpec) {
+fn assert_dir_marker_selects(flow_name: &str, rel_dir: &str, expected: &FlowSpec) {
     let fixture = TempLayerFixture::new();
     std::fs::create_dir_all(fixture.paths.project_root.join(rel_dir)).expect("create marker dir");
     let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
     assert_eq!(layers[0].origin, LayerOrigin::Embedded);
-    assert_eq!(layers[0].flows.get("check"), Some(expected));
+    assert_eq!(layers[0].flows.get(flow_name), Some(expected));
 }
 
 #[test]
@@ -271,11 +284,11 @@ fn selects_java_final_flow_for_maven_gradle_and_java_markers() {
     let java_final = serial_flow(&["pit", "error-prone"]);
     let rust_final = serial_flow(&["cargo-mutants"]);
     for marker in ["pom.xml", "build.gradle", "build.gradle.kts"] {
-        assert_marker_selects_final_flow(&[marker], &java_final);
+        assert_marker_selects("final", &[marker], &java_final);
     }
-    assert_dir_marker_selects_final_flow("src/main/java", &java_final);
-    assert_marker_selects_final_flow(&["Cargo.toml", "pom.xml"], &rust_final);
-    assert_marker_selects_final_flow(&[], &rust_final);
+    assert_dir_marker_selects("final", "src/main/java", &java_final);
+    assert_marker_selects("final", &["Cargo.toml", "pom.xml"], &rust_final);
+    assert_marker_selects("final", &[], &rust_final);
     assert_user_final_flow_overrides_embedded();
 }
 
@@ -291,24 +304,6 @@ fn serial_flow(steps: &[&str]) -> FlowSpec {
 fn assert_step_requires(layer: &ConfigLayer, step: &str, expected: &[&str]) {
     let reqs = expected.iter().map(|item| (*item).to_owned()).collect();
     assert_eq!(layer.steps[step].requires, Some(reqs));
-}
-
-fn assert_marker_selects_final_flow(files: &[&str], expected: &FlowSpec) {
-    let fixture = TempLayerFixture::new();
-    for file in files {
-        fixture.write(LayerFile::Project(file), "");
-    }
-    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
-    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
-    assert_eq!(layers[0].flows.get("final"), Some(expected));
-}
-
-fn assert_dir_marker_selects_final_flow(rel_dir: &str, expected: &FlowSpec) {
-    let fixture = TempLayerFixture::new();
-    std::fs::create_dir_all(fixture.paths.project_root.join(rel_dir)).expect("create marker dir");
-    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
-    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
-    assert_eq!(layers[0].flows.get("final"), Some(expected));
 }
 
 fn assert_user_final_flow_overrides_embedded() {

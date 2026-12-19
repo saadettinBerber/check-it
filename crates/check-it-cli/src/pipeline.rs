@@ -7,7 +7,7 @@ use check_it_adapters::{AdapterContext, execute_plan, run_format_pass};
 use check_it_config::{LayerPaths, RepoPaths, load_layers};
 use check_it_core::{
     ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, FormatMode,
-    OutputMode, PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome,
+    OutputMode, PlanStep, Report, RunOptions, ScopeMode, ShadowRule, StepKind, ToolOutcome,
     apply_shadow_rules, build_plan, build_report, collapse_format_findings, deduplicate_findings,
     filter_findings_by_scope, merge_layers,
 };
@@ -215,17 +215,25 @@ pub(crate) fn project_root_for(cwd: &Path, repo: Option<&GitRepoInfo>) -> PathBu
         .unwrap_or_else(|| cwd.to_path_buf())
 }
 
-pub(crate) fn load_config_layers(
+pub(crate) fn layer_paths_for(
     dirs: &PlatformDirs,
     project_root: &Path,
     repo: Option<&GitRepoInfo>,
-) -> Result<Vec<ConfigLayer>, String> {
+) -> LayerPaths {
     let repo_paths = RepoPaths {
         project_root: project_root.to_path_buf(),
         git_dir: repo.map(|info| info.git_dir.clone()),
         worktree_root: repo.map(|info| info.worktree_root.clone()),
     };
-    let paths = LayerPaths::from_platform(dirs, repo_paths);
+    LayerPaths::from_platform(dirs, repo_paths)
+}
+
+pub(crate) fn load_config_layers(
+    dirs: &PlatformDirs,
+    project_root: &Path,
+    repo: Option<&GitRepoInfo>,
+) -> Result<Vec<ConfigLayer>, String> {
+    let paths = layer_paths_for(dirs, project_root, repo);
     load_layers(&paths, dirs.os).map_err(|err| err.to_string())
 }
 
@@ -235,7 +243,7 @@ fn build_execution_plan(
 ) -> Result<ExecutionPlan, String> {
     let output_mode = effective_output_mode(effective, request.output_mode);
     let scope_mode = if request.flow_name == FINAL_FLOW {
-        check_it_core::ScopeMode::WholeFile
+        ScopeMode::WholeFile
     } else {
         request.scope_mode
     };
