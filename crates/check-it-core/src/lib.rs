@@ -4,6 +4,7 @@ pub mod config;
 pub mod error;
 pub mod finding;
 pub mod plan;
+pub mod report;
 
 pub use config::{
     ConfigLayer, DefaultsLayer, EffectiveConfig, EnvPatch, LayerOrigin, StepKind, StepKindFamily,
@@ -17,4 +18,9 @@ pub use finding::{
 pub use plan::{
     ExecutionPlan, FlowGroup, FlowSpec, OutputMode, PlanGroup, PlanStep, RunOptions, ScopeMode,
     build_plan,
+};
+pub use report::{
+    ExitOutcome, FileGroup, LogCandidate, PrunePlan, Report, SEVEN_DAYS_SECS, ToolOutcome,
+    WarningLogEntry, WarningLogMeta, WarningSummary, build_report, format_warning_log,
+    select_logs_to_prune,
 };
