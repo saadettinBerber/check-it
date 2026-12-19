@@ -12,75 +12,54 @@ use check_it_core::{
 use check_it_platform::CommandSpec;
 use tempfile::TempDir;
 
-use common::{assert_env_error, builtin_step, command_output, context_at, RecordingRunner};
+use common::{RecordingRunner, assert_env_error, builtin_step, command_output, context_at};
 
 const JAR_NAME: &str = "google-java-format-2.0.0-all-deps.jar";
 
 #[test]
 fn filters_changed_java_sources_and_formats_line_ranges() {
     let temp = TempDir::new().expect("tempdir");
-    let workspace = temp.path().join("repo");
-    let mut ctx = context_at(workspace.clone(), temp.path().join("tmp"));
-    let jar_path = ctx.data_dir.join(JAR_NAME);
-    write_file(&jar_path, "stub-jar");
+    let (ctx, jar_path) = setup_java_context(&temp, &mixed_diff_scope());
     let files = [
         "modules/core/src/main/java/Core.java",
         "src/main/java/App.java",
         "src/test/java/AppTest.java",
     ];
     for rel in files {
-        write_file(&workspace.join(rel), "class X {}\n");
+        write_file(&ctx.workspace_root.join(rel), "class X {}\n");
     }
-    ctx.diff_scope = Some(mixed_diff_scope());
     let runner = RecordingRunner::returning(command_output(0, "class X {}\n", ""));
-    let mut plan_step = java_format_step(ScopeMode::ChangedLines);
-    plan_step
-        .step
-        .env
-        .insert("JAVA_TOOL_OPTIONS".to_owned(), "-Xmx128m".to_owned());
+    let plan_step =
+        java_format_step_with_env(ScopeMode::ChangedLines, "JAVA_TOOL_OPTIONS", "-Xmx128m");
 
     let outcome = run_java_format(&plan_step, &ctx, &runner);
 
     assert_eq!(outcome, ToolOutcome::ScopedFindings(Vec::new()));
     let calls = runner.calls();
     assert_filtered_targets(&calls, &files);
-    assert_java_exports_and_flags(&calls[0].args, &jar_path);
-    assert_eq!(calls[0].cwd, Some(workspace));
-    assert_eq!(
-        calls[0].env.get(OsStr::new("JAVA_TOOL_OPTIONS")),
-        Some(&OsString::from("-Xmx128m"))
-    );
-    assert!(!has_flag(&calls[0].args, "--lines"));
-    assert_line_ranges(&calls[1].args, &["2:6", "10:12"]);
-    assert!(!has_flag(&calls[2].args, "--lines"));
-    assert!(!has_flag(&calls[1].args, "--replace"));
+    assert_java_call_contract(&calls, &ctx.workspace_root, &jar_path);
 }
 
 #[test]
 fn reports_changed_lines_without_external_diff_tool() {
     let temp = TempDir::new().expect("tempdir");
-    let workspace = temp.path().join("repo");
-    let mut ctx = context_at(workspace.clone(), temp.path().join("tmp"));
-    write_file(&ctx.data_dir.join(JAR_NAME), "stub-jar");
-    let original = "package demo;\r\n\r\nclass App {\r\n  int x = 1;\r\n}\r\n";
-    let identical_lf = "package demo;\n\nclass App {\n  int x = 1;\n}\n";
-    let reformatted_lf = "package demo;\n\nclass App {\n    int x = 1;\n}\n";
-    write_file(&workspace.join("src/main/java/App.java"), original);
     let mut scope = DiffScope::new();
     scope
         .insert(r"src\main\java\App.java", FileDiff::WholeFile)
         .expect("insert windows path");
-    ctx.diff_scope = Some(scope);
+    let (ctx, _) = setup_java_context(&temp, &scope);
+    let original = "package demo;\r\n\r\nclass App {\r\n  int x = 1;\r\n}\r\n";
+    let identical_lf = "package demo;\n\nclass App {\n  int x = 1;\n}\n";
+    let reformatted_lf = "package demo;\n\nclass App {\n    int x = 1;\n}\n";
+    write_file(&ctx.workspace_root.join("src/main/java/App.java"), original);
     let step = java_format_step(ScopeMode::WholeFile);
-
     let same_runner = RecordingRunner::returning(command_output(0, identical_lf, ""));
     let diff_runner = RecordingRunner::returning(command_output(0, reformatted_lf, ""));
 
-    assert_eq!(
-        run_java_format(&step, &ctx, &same_runner),
-        ToolOutcome::ScopedFindings(Vec::new())
-    );
+    let same_outcome = run_java_format(&step, &ctx, &same_runner);
     let findings = unwrap_scoped_findings(run_java_format(&step, &ctx, &diff_runner));
+
+    assert_eq!(same_outcome, ToolOutcome::ScopedFindings(Vec::new()));
     assert_format_finding(&findings, "src/main/java/App.java", 4);
 }
 
@@ -102,11 +81,42 @@ fn returns_environment_error_when_formatter_jar_is_missing() {
     assert!(runner.calls().is_empty());
 }
 
+fn setup_java_context(
+    temp: &TempDir,
+    scope: &DiffScope,
+) -> (check_it_adapters::AdapterContext, std::path::PathBuf) {
+    let workspace = temp.path().join("repo");
+    let mut ctx = context_at(workspace, temp.path().join("tmp"));
+    let jar_path = ctx.data_dir.join(JAR_NAME);
+    write_file(&jar_path, "stub-jar");
+    ctx.diff_scope = Some(scope.clone());
+    (ctx, jar_path)
+}
+
 fn java_format_step(scope_mode: ScopeMode) -> PlanStep {
     PlanStep {
         step: builtin_step("google-java-format"),
         scope_mode,
     }
+}
+
+fn java_format_step_with_env(scope_mode: ScopeMode, key: &str, value: &str) -> PlanStep {
+    let mut plan_step = java_format_step(scope_mode);
+    plan_step.step.env.insert(key.to_owned(), value.to_owned());
+    plan_step
+}
+
+fn assert_java_call_contract(calls: &[CommandSpec], workspace: &Path, jar_path: &Path) {
+    assert_java_exports_and_flags(&calls[0].args, jar_path);
+    assert_eq!(calls[0].cwd, Some(workspace.to_path_buf()));
+    assert_eq!(
+        calls[0].env.get(OsStr::new("JAVA_TOOL_OPTIONS")),
+        Some(&OsString::from("-Xmx128m"))
+    );
+    assert!(!has_flag(&calls[0].args, "--lines"));
+    assert_line_ranges(&calls[1].args, &["2:6", "10:12"]);
+    assert!(!has_flag(&calls[2].args, "--lines"));
+    assert!(!has_flag(&calls[1].args, "--replace"));
 }
 
 fn mixed_diff_scope() -> DiffScope {
