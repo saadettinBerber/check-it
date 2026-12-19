@@ -212,7 +212,7 @@ fn list_log_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn setup_rust_feature_repo() -> (FinalEnv, PathBuf) {
+fn setup_clean_rust_repo(lib_src: &str) -> FinalEnv {
     let env = FinalEnv::new();
     env.install_rust_stubs();
     env.init_git_repo();
@@ -220,11 +220,19 @@ fn setup_rust_feature_repo() -> (FinalEnv, PathBuf) {
         "Cargo.toml",
         "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     );
-    env.write_repo_file("src/lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a + b }\n");
+    env.write_repo_file("src/lib.rs", lib_src);
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "chore: init"]);
+    env
+}
+
+fn setup_rust_feature_repo() -> (FinalEnv, PathBuf) {
+    let env = setup_clean_rust_repo("pub fn add(a: i32, b: i32) -> i32 { a + b }\n");
     env.git(&["checkout", "-b", "feat/work"]);
-    env.write_repo_file("src/lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a - b }\n");
+    env.write_repo_file(
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a - b }\n",
+    );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "feat: change add"]);
     let missed = env.write_fixture("missed.txt", "src/lib.rs:1:5: replace add -> i32 with 0\n");
@@ -312,7 +320,10 @@ fn assert_java_final_output_and_order(env: &FinalEnv, output: &Output) {
     let calls = env.calls();
     let mvn_pos = calls.find("mvn ").expect("mvn call recorded");
     let javac_pos = calls.find("javac ").expect("javac call recorded");
-    assert!(mvn_pos < javac_pos, "expected PIT before Error Prone:\n{calls}");
+    assert!(
+        mvn_pos < javac_pos,
+        "expected PIT before Error Prone:\n{calls}"
+    );
     assert!(out.contains("ERROR [NullAway]"), "{out}");
     assert!(out.contains("warnings: pit(2) -> "), "{out}");
     assert_eq!(stderr_str(output), "");
@@ -320,18 +331,12 @@ fn assert_java_final_output_and_order(env: &FinalEnv, output: &Output) {
 
 #[test]
 fn final_with_no_changes_or_invalid_base_branch_respects_exit_contract() {
-    let env = FinalEnv::new();
-    env.install_rust_stubs();
-    env.init_git_repo();
-    env.write_repo_file(
-        "Cargo.toml",
-        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    );
-    env.write_repo_file("src/lib.rs", "pub fn ok() {}\n");
-    env.git(&["add", "."]);
-    env.git(&["commit", "-m", "chore: init"]);
-
-    let clean = env.command().args(["final"]).output().expect("run clean final");
+    let env = setup_clean_rust_repo("pub fn ok() {}\n");
+    let clean = env
+        .command()
+        .args(["final"])
+        .output()
+        .expect("run clean final");
     assert_eq!(clean.status.code(), Some(0), "{}", stderr_str(&clean));
     assert!(stdout_str(&clean).contains("no changed files"));
     assert_eq!(stderr_str(&clean), "");

@@ -1,6 +1,7 @@
 //! CLI composition root for check-it.
 
 pub mod cli;
+pub mod doctor_cmd;
 pub mod log_store;
 pub mod pipeline;
 pub mod preflight;

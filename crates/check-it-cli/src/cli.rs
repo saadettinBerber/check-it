@@ -7,14 +7,32 @@ use check_it_core::{FormatMode, OutputMode, ScopeMode};
 use clap::{Args, Parser, Subcommand};
 
 const DEFAULT_FLOW: &str = "check";
+const FINAL_FLOW: &str = "final";
+const DOCTOR_FLOW: &str = "doctor";
 const DEFAULT_SINCE: &str = "HEAD";
+
+/// Options parsed for the `doctor` subcommand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoctorOptions {
+    pub install: bool,
+    pub check_all: bool,
+}
+
+/// Top-level command variant parsed from CLI arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliCommand {
+    Flow,
+    Doctor(DoctorOptions),
+}
 
 /// Parsed command request passed to the execution pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliRequest {
+    pub command: CliCommand,
     pub flow_name: String,
     pub scope_mode: ScopeMode,
-    pub since: String,
+    pub since: Option<String>,
+    pub base_branch: Option<String>,
     pub output_mode: OutputMode,
     pub format_mode: FormatMode,
     pub max_body: Option<NonZeroUsize>,
@@ -37,6 +55,10 @@ enum RawCommand {
     Check,
     /// Run a named flow from configuration.
     Run(RunArgs),
+    /// Run the whole-file final flow against a merge base branch.
+    Final(FinalArgs),
+    /// Inspect required tools and managed JARs, optionally installing missing JARs.
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Args)]
@@ -45,12 +67,28 @@ struct RunArgs {
     flow: String,
 }
 
+#[derive(Debug, Args)]
+struct FinalArgs {
+    /// Base branch to compute merge-base against (defaults to origin/HEAD, main, or master).
+    base_branch: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct DoctorArgs {
+    /// Download and verify missing or corrupt managed JARs.
+    #[arg(long)]
+    install: bool,
+    /// Check all embedded and configured steps and all managed JARs.
+    #[arg(long)]
+    all: bool,
+}
+
 #[derive(Debug, Clone, Args)]
 struct SharedFlags {
     /// Inspect whole changed files instead of changed lines only.
     #[arg(long, global = true)]
     class: bool,
-    /// Git revision to diff against (defaults to HEAD).
+    /// Git revision to diff against (defaults to HEAD for check/run).
     #[arg(long, global = true, value_name = "REV")]
     since: Option<String>,
     /// Promote warnings to errors, print them to stdout, and skip warning logs.
@@ -96,6 +134,14 @@ impl SharedFlags {
     }
 }
 
+struct CommandSelection {
+    command: CliCommand,
+    flow_name: String,
+    scope_mode: ScopeMode,
+    since: Option<String>,
+    base_branch: Option<String>,
+}
+
 /// Parses raw process arguments into a typed `CliRequest`.
 pub fn parse_args<I, T>(args: I) -> Result<CliRequest, clap::Error>
 where
@@ -107,22 +153,65 @@ where
 }
 
 fn into_request(raw: RawCli) -> CliRequest {
-    let flow_name = match raw.command {
-        Some(RawCommand::Run(args)) => args.flow,
-        Some(RawCommand::Check) | None => DEFAULT_FLOW.to_owned(),
-    };
-    let scope_mode = raw.flags.scope_mode();
-    let output_mode = raw.flags.output_mode();
-    let format_mode = raw.flags.format_mode();
+    let selected = select_command(raw.command, &raw.flags);
     CliRequest {
-        flow_name,
-        scope_mode,
-        since: raw.flags.since.unwrap_or_else(|| DEFAULT_SINCE.to_owned()),
-        output_mode,
-        format_mode,
+        command: selected.command,
+        flow_name: selected.flow_name,
+        scope_mode: selected.scope_mode,
+        since: selected.since,
+        base_branch: selected.base_branch,
+        output_mode: raw.flags.output_mode(),
+        format_mode: raw.flags.format_mode(),
         max_body: raw.flags.max_body,
         config_dir: raw.flags.config_dir,
         cwd: raw.flags.cwd,
+    }
+}
+
+fn select_command(command: Option<RawCommand>, flags: &SharedFlags) -> CommandSelection {
+    match command {
+        Some(RawCommand::Final(args)) => final_selection(args, flags),
+        Some(RawCommand::Doctor(args)) => doctor_selection(args, flags),
+        Some(RawCommand::Run(args)) => flow_selection(args.flow, flags),
+        Some(RawCommand::Check) | None => flow_selection(DEFAULT_FLOW.to_owned(), flags),
+    }
+}
+
+fn flow_selection(flow_name: String, flags: &SharedFlags) -> CommandSelection {
+    let since = flags
+        .since
+        .clone()
+        .unwrap_or_else(|| DEFAULT_SINCE.to_owned());
+    CommandSelection {
+        command: CliCommand::Flow,
+        flow_name,
+        scope_mode: flags.scope_mode(),
+        since: Some(since),
+        base_branch: None,
+    }
+}
+
+fn final_selection(args: FinalArgs, flags: &SharedFlags) -> CommandSelection {
+    CommandSelection {
+        command: CliCommand::Flow,
+        flow_name: FINAL_FLOW.to_owned(),
+        scope_mode: ScopeMode::WholeFile,
+        since: flags.since.clone(),
+        base_branch: args.base_branch,
+    }
+}
+
+fn doctor_selection(args: DoctorArgs, flags: &SharedFlags) -> CommandSelection {
+    let options = DoctorOptions {
+        install: args.install,
+        check_all: args.all,
+    };
+    CommandSelection {
+        command: CliCommand::Doctor(options),
+        flow_name: DOCTOR_FLOW.to_owned(),
+        scope_mode: flags.scope_mode(),
+        since: flags.since.clone(),
+        base_branch: None,
     }
 }
 
@@ -132,14 +221,16 @@ mod tests {
 
     use check_it_core::{FormatMode, OutputMode, ScopeMode};
 
-    use super::parse_args;
+    use super::{CliCommand, DoctorOptions, parse_args};
 
     #[test]
     fn defaults_bare_invocation_to_check_flow() {
         let req = parse_args(["check-it"]).expect("bare invocation parses");
+        assert_eq!(req.command, CliCommand::Flow);
         assert_eq!(req.flow_name, "check");
         assert_eq!(req.scope_mode, ScopeMode::ChangedLines);
-        assert_eq!(req.since, "HEAD");
+        assert_eq!(req.since.as_deref(), Some("HEAD"));
+        assert_eq!(req.base_branch, None);
         assert_eq!(req.output_mode, OutputMode::Default);
         assert_eq!(req.format_mode, FormatMode::CheckOnly);
         assert_eq!(req.max_body, None);
@@ -176,21 +267,40 @@ mod tests {
     #[test]
     fn parses_final_with_optional_base_branch() {
         let bare = parse_args(["check-it", "final"]).expect("bare final parses");
+        assert_eq!(bare.command, CliCommand::Flow);
         assert_eq!(bare.flow_name, "final");
         assert_eq!(bare.scope_mode, ScopeMode::WholeFile);
+        assert_eq!(bare.since, None);
+        assert_eq!(bare.base_branch, None);
 
         let with_base = parse_args(["check-it", "final", "origin/main"]).expect("final base");
-        assert_eq!(with_base.flow_name, "final");
+        assert_eq!(with_base.base_branch.as_deref(), Some("origin/main"));
         assert_eq!(with_base.scope_mode, ScopeMode::WholeFile);
+
+        let with_since = parse_args(["check-it", "final", "--since", "HEAD~2"]).expect("since");
+        assert_eq!(with_since.since.as_deref(), Some("HEAD~2"));
+        assert_eq!(with_since.base_branch, None);
     }
 
     #[test]
     fn parses_doctor_with_install_and_all_flags() {
         let bare = parse_args(["check-it", "doctor"]).expect("bare doctor parses");
-        assert_eq!(bare.flow_name, "doctor");
+        assert_eq!(
+            bare.command,
+            CliCommand::Doctor(DoctorOptions {
+                install: false,
+                check_all: false,
+            })
+        );
 
         let full =
             parse_args(["check-it", "doctor", "--install", "--all"]).expect("doctor flags parse");
-        assert_eq!(full.flow_name, "doctor");
+        assert_eq!(
+            full.command,
+            CliCommand::Doctor(DoctorOptions {
+                install: true,
+                check_all: true,
+            })
+        );
     }
 }

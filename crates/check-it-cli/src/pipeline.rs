@@ -14,12 +14,16 @@ use check_it_core::{
 use check_it_git::{GitInspector, GitRepoInfo};
 use check_it_platform::{PlatformDirs, SystemCommandRunner};
 
-use crate::cli::CliRequest;
+use crate::cli::{CliCommand, CliRequest};
+use crate::doctor_cmd::run_doctor_command;
 use crate::log_store::{
     cargo_target_dir_override, prune_old_logs, resolve_log_dir, write_warning_log,
 };
 use crate::preflight::{group_steps, verify_required_tools};
 use crate::render::{render_no_changes, render_report};
+
+const FINAL_FLOW: &str = "final";
+const DEFAULT_SINCE: &str = "HEAD";
 
 /// Outcome returned by the pipeline before writing to OS streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,28 +52,83 @@ struct PreparedRun {
 struct RunTarget<'a> {
     cwd: &'a Path,
     since: &'a str,
+    diff_base: Option<&'a str>,
+}
+
+struct ResolvedTarget {
+    since: String,
+    diff_base: Option<String>,
 }
 
 fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
+    if let CliCommand::Doctor(options) = request.command {
+        return run_doctor_command(request, options);
+    }
     let cwd = resolve_cwd(request)?;
     let prepared = prepare_run(&cwd, request)?;
     verify_required_tools(&prepared.plan).map_err(|err| err.to_string())?;
-    let log_dir = resolve_log_dir(
-        &prepared.project_root,
-        prepared.repo.as_ref().map(|info| info.git_dir.as_path()),
-        &prepared.dirs.temp_dir,
-    );
+    let log_dir = resolve_run_log_dir(&prepared);
     prune_old_logs(&log_dir)?;
+    let resolved = resolve_target(&cwd, request)?;
     let target = RunTarget {
         cwd: &cwd,
-        since: &request.since,
+        since: &resolved.since,
+        diff_base: resolved.diff_base.as_deref(),
     };
     let diff_scope = resolve_and_optionally_format(&prepared, &target)?;
     if is_empty_scope(diff_scope.as_ref()) {
         return Ok(clean_output(render_no_changes()));
     }
-    let report = execute_prepared(&prepared, diff_scope.as_ref());
+    let report = execute_prepared(&prepared, diff_scope.as_ref(), target.diff_base);
     report_output(&report, &log_dir)
+}
+
+fn resolve_run_log_dir(prepared: &PreparedRun) -> PathBuf {
+    resolve_log_dir(
+        &prepared.project_root,
+        prepared.repo.as_ref().map(|info| info.git_dir.as_path()),
+        &prepared.dirs.temp_dir,
+    )
+}
+
+fn resolve_target(cwd: &Path, request: &CliRequest) -> Result<ResolvedTarget, String> {
+    if request.flow_name == FINAL_FLOW {
+        return resolve_final_target(cwd, request);
+    }
+    let since = request.since.as_deref().unwrap_or(DEFAULT_SINCE).to_owned();
+    Ok(ResolvedTarget {
+        since,
+        diff_base: None,
+    })
+}
+
+fn resolve_final_target(cwd: &Path, request: &CliRequest) -> Result<ResolvedTarget, String> {
+    let inspector = GitInspector::system();
+    let repo = inspector.repo_info(cwd).map_err(|err| err.to_string())?;
+    if let Some(base) = request.base_branch.as_deref() {
+        return resolved_base_target(&inspector, &repo.worktree_root, Some(base));
+    }
+    if let Some(rev) = request.since.as_deref() {
+        return Ok(ResolvedTarget {
+            since: rev.to_owned(),
+            diff_base: Some(rev.to_owned()),
+        });
+    }
+    resolved_base_target(&inspector, &repo.worktree_root, None)
+}
+
+fn resolved_base_target(
+    inspector: &GitInspector<'_>,
+    worktree_root: &Path,
+    explicit: Option<&str>,
+) -> Result<ResolvedTarget, String> {
+    let resolved = inspector
+        .resolve_base_branch(worktree_root, explicit)
+        .map_err(|err| err.to_string())?;
+    Ok(ResolvedTarget {
+        since: resolved.sha.clone(),
+        diff_base: Some(resolved.sha),
+    })
 }
 
 fn resolve_and_optionally_format(
@@ -80,7 +139,7 @@ fn resolve_and_optionally_format(
     if is_empty_scope(initial.as_ref()) || prepared.plan.format_mode != FormatMode::Apply {
         return Ok(initial);
     }
-    let fmt_ctx = build_adapter_context(prepared, initial.as_ref());
+    let fmt_ctx = build_adapter_context(prepared, initial.as_ref(), target.diff_base);
     let outcomes = run_format_pass(&prepared.plan, &fmt_ctx, &SystemCommandRunner);
     fail_on_env_errors(&outcomes)?;
     resolve_diff_scope(&prepared.plan, target.cwd, target.since)
@@ -104,8 +163,12 @@ fn fail_on_env_errors(outcomes: &[ToolOutcome]) -> Result<(), String> {
     Err(errors.join("\n"))
 }
 
-fn execute_prepared(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> Report {
-    let mut ctx = build_adapter_context(prepared, diff_scope);
+fn execute_prepared(
+    prepared: &PreparedRun,
+    diff_scope: Option<&DiffScope>,
+    diff_base: Option<&str>,
+) -> Report {
+    let mut ctx = build_adapter_context(prepared, diff_scope, diff_base);
     ctx.format_mode = FormatMode::CheckOnly;
     let run_input = RunInput {
         plan: &prepared.plan,
@@ -132,14 +195,14 @@ fn prepare_run(cwd: &Path, request: &CliRequest) -> Result<PreparedRun, String> 
     })
 }
 
-fn resolve_cwd(request: &CliRequest) -> Result<PathBuf, String> {
+pub(crate) fn resolve_cwd(request: &CliRequest) -> Result<PathBuf, String> {
     match request.cwd.as_deref() {
         Some(path) => Ok(path.to_path_buf()),
         None => std::env::current_dir().map_err(|err| format!("failed to read cwd: {err}")),
     }
 }
 
-fn resolve_platform_dirs(request: &CliRequest) -> PlatformDirs {
+pub(crate) fn resolve_platform_dirs(request: &CliRequest) -> PlatformDirs {
     let mut dirs = PlatformDirs::detect();
     if let Some(config_dir) = request.config_dir.as_deref() {
         dirs.config_dir = config_dir.to_path_buf();
@@ -147,12 +210,12 @@ fn resolve_platform_dirs(request: &CliRequest) -> PlatformDirs {
     dirs
 }
 
-fn project_root_for(cwd: &Path, repo: Option<&GitRepoInfo>) -> PathBuf {
+pub(crate) fn project_root_for(cwd: &Path, repo: Option<&GitRepoInfo>) -> PathBuf {
     repo.map(|info| info.worktree_root.clone())
         .unwrap_or_else(|| cwd.to_path_buf())
 }
 
-fn load_config_layers(
+pub(crate) fn load_config_layers(
     dirs: &PlatformDirs,
     project_root: &Path,
     repo: Option<&GitRepoInfo>,
@@ -171,9 +234,14 @@ fn build_execution_plan(
     request: &CliRequest,
 ) -> Result<ExecutionPlan, String> {
     let output_mode = effective_output_mode(effective, request.output_mode);
+    let scope_mode = if request.flow_name == FINAL_FLOW {
+        check_it_core::ScopeMode::WholeFile
+    } else {
+        request.scope_mode
+    };
     let options = RunOptions {
         flow_name: request.flow_name.clone(),
-        scope_mode: request.scope_mode,
+        scope_mode,
         output_mode,
         format_mode: request.format_mode,
         max_body: request.max_body,
@@ -205,7 +273,11 @@ fn resolve_diff_scope(
     Ok(Some(scope))
 }
 
-fn build_adapter_context(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> AdapterContext {
+fn build_adapter_context(
+    prepared: &PreparedRun,
+    diff_scope: Option<&DiffScope>,
+    diff_base: Option<&str>,
+) -> AdapterContext {
     let mut ctx = AdapterContext::new(
         prepared.project_root.clone(),
         prepared.dirs.temp_dir.clone(),
@@ -214,6 +286,7 @@ fn build_adapter_context(prepared: &PreparedRun, diff_scope: Option<&DiffScope>)
     ctx.target_dir = resolve_target_dir(&prepared.project_root);
     ctx.git_dir = prepared.repo.as_ref().map(|info| info.git_dir.clone());
     ctx.diff_scope = diff_scope.cloned();
+    ctx.diff_base = diff_base.map(str::to_owned);
     ctx.format_mode = prepared.plan.format_mode;
     ctx.max_body = prepared.plan.max_body;
     ctx
