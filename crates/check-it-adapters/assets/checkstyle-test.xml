@@ -1,0 +1,130 @@
+<?xml version="1.0"?>
+<!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN" "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<!-- Test rules from Clean Code ch. 9 and T1-T9. Errors are clear defects; warnings are alarms to decide on, fix or justify. -->
+<module name="Checker">
+  <module name="SuppressionFilter">
+    <property name="file" value="${java-check.suppressions}" default="java-check-suppressions.xml"/>
+    <property name="optional" value="true"/>
+  </module>
+  <!-- Comments are not in the syntax tree, so this one reads lines. -->
+  <module name="RegexpSingleline">
+    <property name="id" value="commentedAssert"/>
+    <property name="severity" value="warning"/>
+    <property name="format" value="^\s*//.*\b(assert|verify)\w*\s*\("/>
+    <property name="message" value="Commented-out assertion; delete it or keep it as a @Disabled test with a reason."/>
+  </module>
+  <module name="TreeWalker">
+    <!-- F.I.R.S.T. self-validating: assert*, verify*, fail and expect* count as assertions; a helper with another name needs a suppression. -->
+    <module name="MatchXpath">
+      <property name="id" value="noAssertion"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][SLIST/*[not(self::RCURLY)]][not(.//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[matches(@text, '^(assert|verify|fail|expect)')]])]"/>
+      <message key="matchxpath.match" value="Test has no assertion; a test must check its own result."/>
+    </module>
+    <module name="MatchXpath">
+      <property name="id" value="emptyTest"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][SLIST[count(*) = 1]]"/>
+      <message key="matchxpath.match" value="Test is empty; write it or delete it."/>
+    </module>
+    <!-- Fast and repeatable; ch. 13 forces thread orderings, it does not wait for them. -->
+    <module name="MatchXpath">
+      <property name="id" value="sleepInTest"/>
+      <property name="query" value="//METHOD_CALL[DOT/IDENT[last()][@text='sleep']]"/>
+      <message key="matchxpath.match" value="Test sleeps; wait on a condition or inject the clock."/>
+    </module>
+    <!-- T4 and G4: an ignored test is a question; the reason says which one. -->
+    <module name="MatchXpath">
+      <property name="id" value="disabledWithoutReason"/>
+      <property name="query" value="//ANNOTATION[IDENT[@text='Disabled']][not(EXPR)]"/>
+      <message key="matchxpath.match" value="@Disabled without a reason; say why it is off."/>
+    </module>
+    <!-- A try that expects an exception (its catch is empty or asserts) passes when nothing is thrown, unless the try calls fail().
+         A catch that rethrows or restores the interrupt flag is ordinary error handling and is left alone. -->
+    <module name="MatchXpath">
+      <property name="id" value="tryWithoutFail"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']]//LITERAL_TRY[LITERAL_CATCH[SLIST[count(*) = 1] or .//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[matches(@text, '^(assert|verify|expect)')]]]][not(.//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[@text='fail']])]"/>
+      <message key="matchxpath.match" value="try without fail() passes silently; use assertThrows."/>
+    </module>
+    <!-- Ch. 9: the reader should not run a loop in their head. A parameterized test replaces it. -->
+    <module name="MatchXpath">
+      <property name="id" value="branchInTest"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][.//LITERAL_FOR or .//LITERAL_WHILE or .//LITERAL_DO or .//LITERAL_IF or .//LITERAL_SWITCH]"/>
+      <message key="matchxpath.match" value="Test has a loop or branch; use a parameterized test or split it."/>
+    </module>
+    <!-- Single concept per test. The book's own tests reach a median of 5 assertions, so 7 is only an alarm. -->
+    <module name="MatchXpath">
+      <property name="id" value="manyAssertions"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][count(.//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[matches(@text, '^(assert|verify)')]]) &gt; 7]"/>
+      <message key="matchxpath.match" value="Test has more than 7 assertions; check it tests one concept."/>
+    </module>
+    <!-- Repeatable: a clock, random or environment read without an argument changes between runs.
+         UUID.randomUUID() is left alone: it is mostly an opaque id that does not change the outcome. -->
+    <module name="MatchXpath">
+      <property name="id" value="nonRepeatable"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_CALL[DOT/IDENT[last()][@text='now']][ELIST[not(*)]] | //METHOD_CALL[DOT[IDENT[1][@text='System']]/IDENT[last()][@text='currentTimeMillis' or @text='nanoTime' or @text='getenv']] | //METHOD_CALL[DOT[IDENT[1][@text='Math']]/IDENT[last()][@text='random']] | //LITERAL_NEW[(IDENT | DOT/IDENT[last()])[@text='Random' or @text='Date']][ELIST[not(*)]]"/>
+      <message key="matchxpath.match" value="Test depends on the clock, randomness or environment; pass in a fixed value."/>
+    </module>
+    <module name="MatchXpath">
+      <property name="id" value="printInTest"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_CALL[DOT/DOT[IDENT[1][@text='System']][IDENT[last()][@text='out' or @text='err']]]"/>
+      <message key="matchxpath.match" value="Test prints; nobody reads it, assert the value instead."/>
+    </module>
+    <!-- Independent: a static field that changes carries state from one test to the next. -->
+    <module name="MatchXpath">
+      <property name="id" value="sharedTestState"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//CLASS_DEF[OBJBLOCK/VARIABLE_DEF[MODIFIERS/LITERAL_STATIC][not(MODIFIERS/FINAL)]]"/>
+      <message key="matchxpath.match" value="Test class has shared mutable state; give each test its own."/>
+    </module>
+    <module name="MatchXpath">
+      <property name="id" value="fixedTestOrder"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//CLASS_DEF[MODIFIERS/ANNOTATION/IDENT[@text='TestMethodOrder']]"/>
+      <message key="matchxpath.match" value="Tests run in a fixed order; each test must pass alone."/>
+    </module>
+    <!-- The method name stays English; @DisplayName tells the behaviour as a sentence, next to @Test
+         or right above the method (after argument sources such as @ValueSource). -->
+    <module name="MatchXpath">
+      <property name="id" value="missingDisplayName"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][not(MODIFIERS/ANNOTATION/IDENT[@text='DisplayName'])]"/>
+      <message key="matchxpath.match" value="Test has no @DisplayName; describe the behaviour in a sentence."/>
+    </module>
+    <module name="MatchXpath">
+      <property name="id" value="displayNameApart"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='DisplayName']][MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][not(MODIFIERS/ANNOTATION[IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']]/(preceding-sibling::ANNOTATION[1] | following-sibling::ANNOTATION[1])[IDENT/@text='DisplayName'])][not(MODIFIERS/ANNOTATION[last()][IDENT/@text='DisplayName'])]"/>
+      <message key="matchxpath.match" value="@DisplayName is not next to @Test; keep them together or right above the method."/>
+    </module>
+    <module name="MatchXpath">
+      <property name="id" value="blankDisplayName"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//ANNOTATION[IDENT[@text='DisplayName']][EXPR/STRING_LITERAL[matches(@text, '^\s*$')]]"/>
+      <message key="matchxpath.match" value="@DisplayName is blank; describe the behaviour."/>
+    </module>
+    <!-- A sequence number (matches2) says nothing; a version number (toV3) or a year (in2001) does. -->
+    <module name="MatchXpath">
+      <property name="id" value="weakTestName"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[MODIFIERS/ANNOTATION/IDENT[@text='Test' or @text='ParameterizedTest' or @text='RepeatedTest']][matches(IDENT/@text, '^(test|check|doIt|run|works|it)?\d*$|[a-z]\d$')]"/>
+      <message key="matchxpath.match" value="Test name says nothing; name the scenario it checks."/>
+    </module>
+    <!-- Checkstyle counts the brace lines too: max is the body limit plus 2. -->
+    <module name="MethodLength">
+      <property name="id" value="testLength"/>
+      <property name="severity" value="warning"/>
+      <property name="max" value="17"/>
+      <property name="countEmpty" value="false"/>
+      <property name="tokens" value="METHOD_DEF"/>
+      <message key="maxLen.method" value="Test has more than 15 body lines; move the setup into a helper that names its intent."/>
+    </module>
+    <!-- One layout, so the length warning cannot be met by squeezing a block onto one line. -->
+    <module name="OneStatementPerLine"/>
+    <module name="LeftCurly"/>
+    <module name="RightCurly"/>
+    <module name="NeedBraces"/>
+  </module>
+</module>

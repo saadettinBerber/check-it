@@ -147,31 +147,29 @@ fn checkstyle_sample_output(root: &Path) -> String {
     )
 }
 
+fn ast_and_checkstyle_runner(check_out: String) -> RecordingRunner {
+    RecordingRunner::with_fn(move |spec| {
+        if args_of(spec).iter().any(|a| a == "-t") {
+            Ok(command_output(0, MAIN_AST, ""))
+        } else {
+            Ok(command_output(1, &check_out, ""))
+        }
+    })
+}
+
 #[test]
 fn filters_checkstyle_findings_to_changed_methods_and_class_line_rules() {
     let tmp = TempDir::new().expect("tempdir");
     let line = LineRange::new(7, 7).expect("valid line");
     let scope = scope_with_files(&[(MAIN_FILE, FileDiff::Tracked(vec![line]))]);
     let (jar, ctx) = setup_jar_and_ctx(&tmp, scope);
-    let check_out = checkstyle_sample_output(&ctx.workspace_root);
-    let runner = RecordingRunner::with_fn(move |spec| {
-        let out = if args_of(spec).iter().any(|a| a == "-t") {
-            command_output(0, MAIN_AST, "")
-        } else {
-            command_output(1, &check_out, "")
-        };
-        Ok(out)
-    });
+    let runner = ast_and_checkstyle_runner(checkstyle_sample_output(&ctx.workspace_root));
 
-    let outcome = run_checkstyle(
-        &checkstyle_step(&jar, ScopeMode::ChangedLines),
-        &ctx,
-        &runner,
-    );
+    let step = checkstyle_step(&jar, ScopeMode::ChangedLines);
+    let findings = unwrap_scoped(run_checkstyle(&step, &ctx, &runner));
 
-    let summary = summary_of(&unwrap_scoped(outcome));
     assert_eq!(
-        summary,
+        summary_of(&findings),
         vec![
             ("classSize", Some(3), Severity::Error),
             ("methodLengthWarning", Some(7), Severity::Warning),
