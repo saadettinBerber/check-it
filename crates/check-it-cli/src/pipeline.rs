@@ -1,0 +1,303 @@
+//! End-to-end orchestration following the check-it execution lifecycle.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use check_it_adapters::{AdapterContext, execute_plan};
+use check_it_config::{LayerPaths, RepoPaths, load_layers};
+use check_it_core::{
+    ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, OutputMode,
+    PlanGroup, PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome, apply_shadow_rules,
+    build_plan, build_report, collapse_format_findings, deduplicate_findings,
+    filter_findings_by_scope, merge_layers,
+};
+use check_it_git::{GitInspector, GitRepoInfo};
+use check_it_platform::{PlatformDirs, SystemCommandRunner};
+
+use crate::cli::CliRequest;
+use crate::log_store::{
+    cargo_target_dir_override, prune_old_logs, resolve_log_dir, write_warning_log,
+};
+use crate::preflight::verify_required_tools;
+use crate::render::{render_no_changes, render_report};
+
+/// Outcome returned by the pipeline before writing to OS streams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: u8,
+}
+
+/// Runs the full CLI pipeline for `request` without touching process exit directly.
+pub fn execute_request(request: &CliRequest) -> PipelineOutput {
+    match run_inner(request) {
+        Ok(output) => output,
+        Err(message) => error_output(message),
+    }
+}
+
+struct PreparedRun {
+    project_root: PathBuf,
+    dirs: PlatformDirs,
+    repo: Option<GitRepoInfo>,
+    effective: EffectiveConfig,
+    plan: ExecutionPlan,
+}
+
+fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
+    let cwd = resolve_cwd(request)?;
+    let prepared = prepare_run(&cwd, request)?;
+    verify_required_tools(&prepared.plan).map_err(|err| err.to_string())?;
+    let log_dir = resolve_log_dir(
+        &prepared.project_root,
+        prepared.repo.as_ref().map(|info| info.git_dir.as_path()),
+        &prepared.dirs.temp_dir,
+    );
+    prune_old_logs(&log_dir)?;
+    let diff_scope = resolve_diff_scope(&prepared.plan, &cwd, &request.since)?;
+    if matches!(&diff_scope, Some(scope) if scope.file_count() == 0) {
+        return Ok(clean_output(render_no_changes()));
+    }
+    let report = execute_prepared(&prepared, diff_scope.as_ref());
+    report_output(&report, &log_dir)
+}
+
+fn execute_prepared(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> Report {
+    let ctx = build_adapter_context(
+        &prepared.project_root,
+        prepared.repo.as_ref(),
+        &prepared.dirs,
+    );
+    let run_input = RunInput {
+        plan: &prepared.plan,
+        ctx: &ctx,
+        shadow_rules: &prepared.effective.shadow_rules,
+        diff_scope,
+    };
+    run_and_report(&run_input)
+}
+
+fn prepare_run(cwd: &Path, request: &CliRequest) -> Result<PreparedRun, String> {
+    let dirs = resolve_platform_dirs(request);
+    let repo = GitInspector::system().repo_info(cwd).ok();
+    let project_root = project_root_for(cwd, repo.as_ref());
+    let layers = load_config_layers(&dirs, &project_root, repo.as_ref())?;
+    let effective = merge_layers(&layers).map_err(|err| err.to_string())?;
+    let plan = build_execution_plan(&effective, request)?;
+    Ok(PreparedRun {
+        project_root,
+        dirs,
+        repo,
+        effective,
+        plan,
+    })
+}
+
+fn resolve_cwd(request: &CliRequest) -> Result<PathBuf, String> {
+    match request.cwd.as_deref() {
+        Some(path) => Ok(path.to_path_buf()),
+        None => std::env::current_dir().map_err(|err| format!("failed to read cwd: {err}")),
+    }
+}
+
+fn resolve_platform_dirs(request: &CliRequest) -> PlatformDirs {
+    let mut dirs = PlatformDirs::detect();
+    if let Some(config_dir) = request.config_dir.as_deref() {
+        dirs.config_dir = config_dir.to_path_buf();
+    }
+    dirs
+}
+
+fn project_root_for(cwd: &Path, repo: Option<&GitRepoInfo>) -> PathBuf {
+    repo.map(|info| info.worktree_root.clone())
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+fn load_config_layers(
+    dirs: &PlatformDirs,
+    project_root: &Path,
+    repo: Option<&GitRepoInfo>,
+) -> Result<Vec<ConfigLayer>, String> {
+    let repo_paths = RepoPaths {
+        project_root: project_root.to_path_buf(),
+        git_dir: repo.map(|info| info.git_dir.clone()),
+        worktree_root: repo.map(|info| info.worktree_root.clone()),
+    };
+    let paths = LayerPaths::from_platform(dirs, repo_paths);
+    load_layers(&paths, dirs.os).map_err(|err| err.to_string())
+}
+
+fn build_execution_plan(
+    effective: &EffectiveConfig,
+    request: &CliRequest,
+) -> Result<ExecutionPlan, String> {
+    let output_mode = effective_output_mode(effective, request.output_mode);
+    let options = RunOptions {
+        flow_name: request.flow_name.clone(),
+        scope_mode: request.scope_mode,
+        output_mode,
+    };
+    build_plan(effective, &options).map_err(|err| err.to_string())
+}
+
+fn effective_output_mode(effective: &EffectiveConfig, cli_mode: OutputMode) -> OutputMode {
+    if effective.strict || cli_mode == OutputMode::Strict {
+        OutputMode::Strict
+    } else {
+        OutputMode::Default
+    }
+}
+
+fn resolve_diff_scope(
+    plan: &ExecutionPlan,
+    cwd: &Path,
+    since: &str,
+) -> Result<Option<DiffScope>, String> {
+    if !plan.diff_scoped {
+        return Ok(None);
+    }
+    let inspector = GitInspector::system();
+    let repo = inspector.repo_info(cwd).map_err(|err| err.to_string())?;
+    let scope = inspector
+        .diff_scope(&repo.worktree_root, since)
+        .map_err(|err| err.to_string())?;
+    Ok(Some(scope))
+}
+
+fn build_adapter_context(
+    workspace_root: &Path,
+    repo: Option<&GitRepoInfo>,
+    dirs: &PlatformDirs,
+) -> AdapterContext {
+    AdapterContext {
+        workspace_root: workspace_root.to_path_buf(),
+        target_dir: resolve_target_dir(workspace_root),
+        git_dir: repo.map(|info| info.git_dir.clone()),
+        temp_dir: dirs.temp_dir.clone(),
+    }
+}
+
+fn resolve_target_dir(workspace_root: &Path) -> Option<PathBuf> {
+    if let Some(override_dir) = cargo_target_dir_override(workspace_root) {
+        return Some(override_dir);
+    }
+    let default_target = workspace_root.join("target");
+    default_target.is_dir().then_some(default_target)
+}
+
+struct RunInput<'a> {
+    plan: &'a ExecutionPlan,
+    ctx: &'a AdapterContext,
+    shadow_rules: &'a [ShadowRule],
+    diff_scope: Option<&'a DiffScope>,
+}
+
+fn run_and_report(input: &RunInput<'_>) -> Report {
+    let outcomes = execute_plan(input.plan, input.ctx, &SystemCommandRunner);
+    let steps = flatten_steps(input.plan);
+    let (findings, env_errors) = collect_processed_outcomes(&steps, &outcomes, input.diff_scope);
+    let processed = finalize_findings(&findings, input.shadow_rules);
+    let checked_files = count_checked_files(input.diff_scope, &processed);
+    let mut combined = vec![ToolOutcome::Findings(processed)];
+    combined.extend(env_errors);
+    build_report(&combined, checked_files, input.plan.output_mode)
+}
+
+fn flatten_steps(plan: &ExecutionPlan) -> Vec<&PlanStep> {
+    plan.groups
+        .iter()
+        .flat_map(|group| match group {
+            PlanGroup::Parallel(steps) | PlanGroup::Serial(steps) => steps.iter(),
+        })
+        .collect()
+}
+
+fn collect_processed_outcomes(
+    steps: &[&PlanStep],
+    outcomes: &[ToolOutcome],
+    diff_scope: Option<&DiffScope>,
+) -> (Vec<Finding>, Vec<ToolOutcome>) {
+    let mut findings = Vec::new();
+    let mut env_errors = Vec::new();
+    for (step, outcome) in steps.iter().zip(outcomes.iter()) {
+        match outcome {
+            ToolOutcome::Findings(items) => {
+                findings.extend(filter_step_findings(step, items, diff_scope));
+            }
+            ToolOutcome::EnvironmentError { .. } => env_errors.push(outcome.clone()),
+        }
+    }
+    (findings, env_errors)
+}
+
+fn filter_step_findings(
+    plan_step: &PlanStep,
+    items: &[Finding],
+    diff_scope: Option<&DiffScope>,
+) -> Vec<Finding> {
+    let Some(scope) = diff_scope else {
+        return items.to_vec();
+    };
+    match plan_step.step.kind {
+        StepKind::Builtin { .. } => filter_findings_by_scope(items, scope, plan_step.scope_mode),
+        StepKind::Argv(_) | StepKind::Shell(_) => items.to_vec(),
+    }
+}
+
+fn finalize_findings(findings: &[Finding], shadow_rules: &[ShadowRule]) -> Vec<Finding> {
+    let deduped = deduplicate_findings(findings);
+    let shadowed = apply_shadow_rules(&deduped, shadow_rules);
+    collapse_format_findings(&shadowed)
+}
+
+fn count_checked_files(diff_scope: Option<&DiffScope>, findings: &[Finding]) -> usize {
+    if let Some(scope) = diff_scope {
+        return scope.file_count();
+    }
+    let unique: BTreeSet<&str> = findings
+        .iter()
+        .map(|finding| finding.location.path())
+        .collect();
+    unique.len()
+}
+
+fn report_output(report: &Report, log_dir: &Path) -> Result<PipelineOutput, String> {
+    if report.exit_outcome == ExitOutcome::EnvironmentError {
+        return Ok(error_output(report.environment_errors.join("\n")));
+    }
+    let log_path = maybe_write_warning_log(report, log_dir)?;
+    Ok(PipelineOutput {
+        stdout: render_report(report, log_path.as_deref()),
+        stderr: String::new(),
+        exit_code: report.exit_outcome.code(),
+    })
+}
+
+fn maybe_write_warning_log(report: &Report, log_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if report.strict || report.log_warnings.is_empty() {
+        return Ok(None);
+    }
+    write_warning_log(log_dir, &report.log_warnings).map(Some)
+}
+
+fn clean_output(stdout: String) -> PipelineOutput {
+    PipelineOutput {
+        stdout,
+        stderr: String::new(),
+        exit_code: ExitOutcome::Clean.code(),
+    }
+}
+
+fn error_output(message: String) -> PipelineOutput {
+    let stderr = if message.ends_with('\n') {
+        message
+    } else {
+        format!("{message}\n")
+    };
+    PipelineOutput {
+        stdout: String::new(),
+        stderr,
+        exit_code: ExitOutcome::EnvironmentError.code(),
+    }
+}
