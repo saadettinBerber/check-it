@@ -98,6 +98,10 @@ impl DiffScope {
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &FileDiff)> {
+        self.files.iter().map(|(path, diff)| (path.as_str(), diff))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
