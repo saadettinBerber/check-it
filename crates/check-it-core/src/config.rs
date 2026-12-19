@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::CoreError;
+use crate::plan::FlowSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerOrigin {
@@ -74,12 +75,14 @@ pub struct DefaultsLayer {
 pub struct ConfigLayer {
     pub origin: LayerOrigin,
     pub steps: BTreeMap<String, StepLayer>,
+    pub flows: BTreeMap<String, FlowSpec>,
     pub defaults: DefaultsLayer,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectiveConfig {
     pub steps: BTreeMap<String, StepSpec>,
+    pub flows: BTreeMap<String, FlowSpec>,
     pub strict: bool,
     pub timeout_secs: Option<u64>,
 }
@@ -244,6 +247,7 @@ mod tests {
         ConfigLayer {
             origin,
             steps: BTreeMap::from([(step_id.to_owned(), step)]),
+            flows: BTreeMap::new(),
             defaults: DefaultsLayer::default(),
         }
     }
