@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**20 Aralık 2026** · **Faz 1 tamamlandı ve `main` dalına birleştirildi** (`D1`–`D7`, `R1`–`R3`, `cargo-clippy` dogfooding düzeltmesi ve `R3` sonrası belgesiz test okunurluğu incelemesi dahil; `75/75` test yeşil, `check-it-core` sıfır dış bağımlılık, `rust-check` `0` hata). Faz 2 (Java adaptörleri ve `--format`) ile Faz 3 (`final` ve `doctor`) sonraki adımlardır.
+**20 Aralık 2026** · **Faz 1 tamamlandı ve `main` dalına birleştirildi** (`ff574a7`, `75/75` test yeşil). **Faz 2 planı hazırlandı** (`D8`–`D11`, `R4`, `R4` sonrası belgesiz okuma — Java adaptörleri, `--format` ve `--max-body <N>`); kullanıcı onayı bekleniyor.
 
 ## Kaynaklar
 
@@ -48,6 +48,33 @@
 | [`D5-saadettinBerber`](plans/D5-saadettinBerber.md) — `check-it-config`: YAML/JSON ve 4 katman | YAML/JSON ayrıştırma, katman başına en fazla 1 dosya (`.yaml`/`.yml`/`.json` çakışma reddi), `schema_version = 1`, `#[serde(deny_unknown_fields)]`, `StepKind` (`builtin`/`custom` — `argv`/`shell`), `working_dir` mutlak yol/`..` kaçış reddi ve 4 katmanlı keşif (Global → Proje → `<git-dir>/check-it.yaml` → `<worktree>/.check-it.local.yaml`) ile **katman bazında** `os.<aktif_os>` düzleştirmesi (`TargetOs`) birim + geçici dizin testleriyle (`tests/`) doğrulanır. | Tamamlandı (`R2`: `f12db05`) |
 | [`D6-saadettinBerber`](plans/D6-saadettinBerber.md) — `check-it-adapters`: Rust ve `custom` adaptörleri | `rustfmt` diff ayrıştırma/dosya başına indirgeme, `clippy` JSON (`too_many_lines` `5..=20` WARN / `>20` ERROR, test/bench muafiyeti, dize/yorum farkındalı `item_end`, derleme hatası → `2`), gömülü `clippy.toml` varsayılanları (`my-setup` `origin/main:rust/clippy.toml`) + idempotent/benzersiz geçici atomik `rename` (`Command::env("CLIPPY_CONF_DIR", ...)`), `custom` `argv`/`shell` çıkış kodu/sinyal eşlemesi ve `std::thread::scope` plan-sıralı paralellik + panik yakalama thread-safe sahte `CommandRunner` ve `tests/fixtures/` ile doğrulanır. | Tamamlandı (`R3`: `075c79d`) |
 | [`D7-saadettinBerber`](plans/D7-saadettinBerber.md) — `check-it-cli`: CLI ve uçtan uca doğrulama | `[[bin]] name = "check-it"` (`clap`: `check` `--class`/`--since`/`--strict`, `run <akış>`), doğru sıra (config → plan → preflight → diff-kapsamlıysa git → adaptörler → rapor), `stdout`/`stderr` kesin ayrımı, tüm ortam/yapılandırma/I/O hatalarının `stderr` + `ExitCode::from(2)` dönmesi, uyarı günlüğü yazma/her çalışmada 7 gün budama (`CARGO_TARGET_DIR`/`target_directory` → `<git-dir>` → temp), `--strict` altında günlük yazılmaması ve `tests/` altında `CARGO_BIN_EXE_check-it` + geçici git/worktree + stub araç testleri doğrulanır. | Tamamlandı (`R3`: `075c79d`, okunurluk: `01fd3e8`) |
+
+## Faz 2 — Yapılacak işler (Java adaptörleri, `--format` ve `--max-body`)
+
+| İş | Kabul koşulu | Durum |
+|---|---|---|
+| [`D8-saadettinBerber`](plans/D8-saadettinBerber.md) — Faz 2 ortak sözleşme ve hazırlık | `check-it-core` (`FormatMode`, `max_body: Option<NonZeroUsize>` — sıfır dil adı ve sıfır dış bağımlılık), `check-it-platform` (`PlatformDirs::data_dir` + override), `check-it-config` (gömülü `rust-check`/`java-check` akışları, Java adımları/gölgeleme kuralları ve proje belirtecinden otomatik `check` akışı seçimi) ve `check-it-adapters` paylaşılan hazırlık (`AdapterContext`, `write_file_idempotent_atomic`, `resolve_tool_jar`, boş modül stub'ları) birim/entegrasyon testleriyle doğrulanır. | Bekliyor |
+| [`D9-saadettinBerber`](plans/D9-saadettinBerber.md) — Biçimlendirme adaptörleri (`rustfmt` + `google-java-format`) | `rustfmt` `FormatMode::Apply` (`cargo fmt --all`) desteği ve `google-java-format` (`--aosp`, `--skip-sorting-imports`, `--skip-removing-unused-imports`, değişen satırlara `--lines`, saf Rust satır farkı, `--replace`, eksik JAR/hata → `EnvironmentError`) sahte `CommandRunner` testleriyle doğrulanır. | Bekliyor |
+| [`D10-saadettinBerber`](plans/D10-saadettinBerber.md) — Java analiz adaptörleri (`java_ast`, `checkstyle`, `law-of-demeter`) | Checkstyle `-t` AST ayrıştırma (`MethodRange` ve `pkg.Class#method` hedefleri), gömülü `checkstyle.xml`/`checkstyle-test.xml` + `--max-body <N>` + opsiyonel `java-check-suppressions.xml` + metot/sınıf-satırı kapsam filtresi ve `law-of-demeter` (Maven yoksa veya değişen main metodu yoksa atlama, `target/classpath.txt` hazırlama, `<path>:<line>  <method>  <call>  Violation:` ayrıştırma) sahte `CommandRunner` testleriyle doğrulanır. | Bekliyor |
+| [`D11-saadettinBerber`](plans/D11-saadettinBerber.md) — CLI (`--format`, `--max-body`) ve Java uçtan uca testleri | `executor.rs` Java yerleşik araçlarını ve `run_format_pass` fonksiyonunu bağlar; `check-it-cli` `--format` (önce biçimlendir → `DiffScope` yeniden hesapla → denetle) ve `--max-body <N>` (`0` → `2`) bayraklarını ekler; `tests/java_integration.rs` geçici Java/Maven repoları ve stub araçlarla uçtan uca `0`/`1`/`2`, gölgeleme, `--class`, `--strict` ve `git status` temizliğini doğrular. | Bekliyor |
+
+## Faz 2 — Çalışma sırası
+
+| Sıra | İş | Worktree | Ön koşul |
+|---|---|---|---|
+| 10 | `D8-saadettinBerber` | `feat/phase2-contracts` | Faz 1 tamamlandı (`ff574a7`); Faz 2 planı onaylandı |
+| 11 | `D9-saadettinBerber` | `feat/format-adapters` | `D8-saadettinBerber` `main` üzerinde doğrulandı |
+| 11 | `D10-saadettinBerber` | `feat/java-analysis-adapters` | `D8-saadettinBerber` `main` üzerinde doğrulandı |
+| 12 | `D11-saadettinBerber` | `feat/phase2-cli` | `D9-saadettinBerber` ve `D10-saadettinBerber` `main` dalına birleştirildi |
+| 13 | [`R4`](plans/sub-agent/R4.md) — Faz 2 uçtan uca refactor ve kendi deposunda deneme | `main` | `D11-saadettinBerber` `main` dalına birleştirildi |
+| 14 | Belgesiz okuma — Faz 2 test okunurluğu (`clean-code-test-readability`) | `main` | `R4` tamamlandı |
+
+## Faz 2 — Birleştirme kuralları
+
+- **Ortak taban:** Grup 11 (`D9-saadettinBerber`, `D10-saadettinBerber`) `D8-saadettinBerber` birleştirme commit'inden ayrılır.
+- **Dosya sahipliği:** `D9-saadettinBerber` yalnız `crates/check-it-adapters/src/{rustfmt,java_format}.rs` ve `crates/check-it-adapters/tests/{rustfmt_adapter,java_format_adapter}.rs`; `D10-saadettinBerber` yalnız `crates/check-it-adapters/src/{java_ast,checkstyle,law_of_demeter}.rs`, `crates/check-it-adapters/assets/{checkstyle,checkstyle-test}.xml` ve `crates/check-it-adapters/tests/{java_ast,checkstyle_adapter,law_of_demeter_adapter}.rs` dosyalarına yazar.
+- **Birleştirme sırası:** Önce `D9-saadettinBerber`, ardından `D10-saadettinBerber`; çatışma politikası `dur ve bildir`; alt ajan modeli **Helium**.
+- **Birleşik doğrulama:** Her birleştirme sonrası `cargo tree -p check-it-core --edges normal`, 4 `cargo ... --locked` kontrolü ve `rust-check --since <taban>`.
 
 ## Çalışma sırası
 
