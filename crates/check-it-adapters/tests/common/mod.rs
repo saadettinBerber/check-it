@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use check_it_adapters::AdapterContext;
-use check_it_core::{LayerOrigin, StepKind, StepSpec};
+use check_it_core::{Finding, LayerOrigin, StepKind, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, PlatformError};
 
 type Responder = Box<dyn Fn(&CommandSpec) -> Result<CommandOutput, PlatformError> + Send + Sync>;
@@ -82,4 +82,22 @@ pub fn command_output(exit_code: i32, stdout: &str, stderr: &str) -> CommandOutp
         stdout: stdout.to_owned(),
         stderr: stderr.to_owned(),
     }
+}
+
+pub fn unwrap_findings(outcome: ToolOutcome) -> Vec<Finding> {
+    let ToolOutcome::Findings(findings) = outcome else {
+        panic!("expected findings, got {outcome:?}");
+    };
+    findings
+}
+
+pub fn assert_env_error(outcome: ToolOutcome, expected_tool: &str, needle: &str) {
+    assert!(
+        matches!(
+            outcome,
+            ToolOutcome::EnvironmentError { ref tool, ref message }
+                if tool == expected_tool && message.contains(needle)
+        ),
+        "expected env error for '{expected_tool}' containing '{needle}', got {outcome:?}"
+    );
 }

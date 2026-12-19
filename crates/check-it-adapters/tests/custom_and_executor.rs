@@ -12,7 +12,7 @@ use check_it_core::{
 };
 use check_it_platform::{CommandSpec, PlatformError};
 
-use common::{RecordingRunner, command_output, context_at};
+use common::{RecordingRunner, assert_env_error, command_output, context_at};
 
 #[test]
 fn custom_step_maps_exit_zero_to_clean_one_to_finding_and_two_plus_to_env_error() {
@@ -149,17 +149,6 @@ fn assert_custom_env_errors(step: &StepSpec, ctx: &check_it_adapters::AdapterCon
         run_custom_step(step, ctx, &signal_runner),
         "policy",
         "signal",
-    );
-}
-
-fn assert_env_error(outcome: ToolOutcome, expected_tool: &str, needle: &str) {
-    assert!(
-        matches!(
-            outcome,
-            ToolOutcome::EnvironmentError { ref tool, ref message }
-                if tool == expected_tool && message.contains(needle)
-        ),
-        "expected env error for '{expected_tool}' containing '{needle}', got {outcome:?}"
     );
 }
 

@@ -7,7 +7,7 @@ use check_it_core::{ExecutionPlan, PlanGroup, PlanStep, StepKind, ToolOutcome};
 use check_it_platform::CommandRunner;
 
 use crate::clippy::run_clippy;
-use crate::context::AdapterContext;
+use crate::context::{AdapterContext, env_error};
 use crate::custom::run_custom_step;
 use crate::rustfmt::run_rustfmt;
 
@@ -86,19 +86,18 @@ fn execute_step(
     match &step.kind {
         StepKind::Builtin { tool } if tool == "rustfmt" => run_rustfmt(step, ctx, runner),
         StepKind::Builtin { tool } if tool == "clippy" => run_clippy(step, ctx, runner),
-        StepKind::Builtin { tool } => ToolOutcome::EnvironmentError {
-            tool: step.id.clone(),
-            message: format!("unsupported builtin tool: {tool}"),
-        },
+        StepKind::Builtin { tool } => {
+            env_error(&step.id, format!("unsupported builtin tool: {tool}"))
+        }
         StepKind::Argv(_) | StepKind::Shell(_) => run_custom_step(step, ctx, runner),
     }
 }
 
 fn panic_outcome(step_id: &str, payload: Box<dyn Any + Send>) -> ToolOutcome {
-    ToolOutcome::EnvironmentError {
-        tool: step_id.to_owned(),
-        message: format!("worker panicked: {}", format_panic_payload(payload)),
-    }
+    env_error(
+        step_id,
+        format!("worker panicked: {}", format_panic_payload(payload)),
+    )
 }
 
 fn format_panic_payload(payload: Box<dyn Any + Send>) -> String {

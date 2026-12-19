@@ -42,7 +42,7 @@ pub const fn layer_label(origin: LayerOrigin) -> &'static str {
     }
 }
 
-fn group_steps(group: &PlanGroup) -> &[PlanStep] {
+pub(crate) fn group_steps(group: &PlanGroup) -> &[PlanStep] {
     match group {
         PlanGroup::Parallel(steps) | PlanGroup::Serial(steps) => steps,
     }

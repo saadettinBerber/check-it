@@ -249,10 +249,16 @@ fn reports_missing_required_tool_with_step_and_layer_on_stderr_exit_two() {
     assert!(err.to_ascii_lowercase().contains("git-dir"), "{err}");
 }
 
-fn setup_mixed_findings_repo() -> (TestEnv, PathBuf) {
+fn setup_edited_repo_with_diags(diags: &[ClippyDiag<'_>]) -> (TestEnv, PathBuf) {
     let env = TestEnv::new();
     env.init_git_repo();
     env.write_file("src/lib.rs", "pub fn a_changed() {}\npub fn b() {}\n");
+    let lines: Vec<String> = diags.iter().map(ClippyDiag::to_json_line).collect();
+    let fixture = env.write_clippy_fixture(&lines);
+    (env, fixture)
+}
+
+fn setup_mixed_findings_repo() -> (TestEnv, PathBuf) {
     let err_diag = ClippyDiag {
         level: "warning",
         rule: "unwrap_used",
@@ -267,8 +273,7 @@ fn setup_mixed_findings_repo() -> (TestEnv, PathBuf) {
         line: 1,
         message: "wildcard import found",
     };
-    let fixture = env.write_clippy_fixture(&[err_diag.to_json_line(), warn_diag.to_json_line()]);
-    (env, fixture)
+    setup_edited_repo_with_diags(&[err_diag, warn_diag])
 }
 
 fn list_log_files(dir: &Path) -> Vec<PathBuf> {
@@ -283,9 +288,6 @@ fn list_log_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn setup_warning_only_repo() -> (TestEnv, PathBuf) {
-    let env = TestEnv::new();
-    env.init_git_repo();
-    env.write_file("src/lib.rs", "pub fn a_changed() {}\npub fn b() {}\n");
     let warn_diag = ClippyDiag {
         level: "warning",
         rule: "wildcard_imports",
@@ -293,8 +295,7 @@ fn setup_warning_only_repo() -> (TestEnv, PathBuf) {
         line: 1,
         message: "wildcard import found",
     };
-    let fixture = env.write_clippy_fixture(&[warn_diag.to_json_line()]);
-    (env, fixture)
+    setup_edited_repo_with_diags(&[warn_diag])
 }
 
 fn write_log_with_age_days(dir: &Path, name: &str, age_days: u64) -> PathBuf {

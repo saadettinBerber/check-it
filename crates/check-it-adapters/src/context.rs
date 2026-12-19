@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use check_it_core::CoreError;
-use check_it_platform::{CommandOutput, normalize_relative_path};
+use check_it_core::{CoreError, StepSpec, ToolOutcome};
+use check_it_platform::{CommandOutput, CommandSpec, normalize_relative_path};
 
 /// Filesystem roots supplied to adapters without relying on process globals.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +39,20 @@ pub(crate) fn relative_to_workspace(workspace_root: &Path, raw: &str) -> String 
     let normalized = normalize_relative_path(raw.trim());
     let root = normalize_relative_path(&workspace_root.to_string_lossy());
     strip_workspace_prefix(&normalized, &root)
+}
+
+pub(crate) fn apply_step_env(mut spec: CommandSpec, step: &StepSpec) -> CommandSpec {
+    for (key, value) in &step.env {
+        spec = spec.env(key, value);
+    }
+    spec
+}
+
+pub(crate) fn env_error(tool: &str, message: String) -> ToolOutcome {
+    ToolOutcome::EnvironmentError {
+        tool: tool.to_owned(),
+        message,
+    }
 }
 
 pub(crate) fn concise_failure_message(output: &CommandOutput, fallback: String) -> String {

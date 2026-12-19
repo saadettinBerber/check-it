@@ -3,7 +3,7 @@
 use check_it_core::{Finding, FindingKind, Location, Severity, StepKind, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
 
-use crate::context::{AdapterContext, concise_failure_message};
+use crate::context::{AdapterContext, apply_step_env, concise_failure_message, env_error};
 
 /// Executes a custom `argv` or `shell` step and maps its exit code into a `ToolOutcome`.
 pub fn run_custom_step(
@@ -23,13 +23,8 @@ pub fn run_custom_step(
 }
 
 fn build_command_spec(step: &StepSpec, ctx: &AdapterContext) -> Result<CommandSpec, String> {
-    let mut spec = build_base_command(step)?;
-    let cwd = resolve_working_dir(step, ctx);
-    spec = spec.current_dir(cwd);
-    for (key, value) in &step.env {
-        spec = spec.env(key, value);
-    }
-    Ok(spec)
+    let spec = build_base_command(step)?.current_dir(resolve_working_dir(step, ctx));
+    Ok(apply_step_env(spec, step))
 }
 
 fn build_base_command(step: &StepSpec) -> Result<CommandSpec, String> {
@@ -100,11 +95,4 @@ fn build_location(step: &StepSpec) -> Result<Location, check_it_core::CoreError>
         }
     }
     Location::file_level(&step.id)
-}
-
-fn env_error(tool: &str, message: String) -> ToolOutcome {
-    ToolOutcome::EnvironmentError {
-        tool: tool.to_owned(),
-        message,
-    }
 }

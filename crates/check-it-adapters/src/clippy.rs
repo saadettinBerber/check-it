@@ -8,7 +8,9 @@ use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 use serde::Deserialize;
 
 use crate::clippy_config::write_merged_clippy_toml;
-use crate::context::{AdapterContext, concise_failure_message, relative_to_workspace};
+use crate::context::{
+    AdapterContext, apply_step_env, concise_failure_message, env_error, relative_to_workspace,
+};
 use crate::item_end::item_end;
 
 const TOOL_NAME: &str = "clippy";
@@ -71,12 +73,12 @@ pub fn run_clippy(
 ) -> ToolOutcome {
     let conf_dir = match write_merged_clippy_toml(ctx) {
         Ok(dir) => dir,
-        Err(err) => return env_error(err.to_string()),
+        Err(err) => return env_error(TOOL_NAME, err.to_string()),
     };
     let spec = build_command_spec(step, ctx, &conf_dir);
     let output = match runner.run(&spec) {
         Ok(output) => output,
-        Err(err) => return env_error(err.to_string()),
+        Err(err) => return env_error(TOOL_NAME, err.to_string()),
     };
     classify_output(&output, &ctx.workspace_root)
 }
@@ -90,7 +92,7 @@ pub fn parse_clippy_output(stdout: &str, workspace_root: &Path) -> ToolOutcome {
         };
         match handle_message(msg, workspace_root) {
             MessageAction::Add(finding) => findings.push(finding),
-            MessageAction::CompilerError(message) => return env_error(message),
+            MessageAction::CompilerError(message) => return env_error(TOOL_NAME, message),
             MessageAction::Skip => {}
         }
     }
@@ -98,16 +100,12 @@ pub fn parse_clippy_output(stdout: &str, workspace_root: &Path) -> ToolOutcome {
 }
 
 fn build_command_spec(step: &StepSpec, ctx: &AdapterContext, conf_dir: &Path) -> CommandSpec {
-    let mut spec = CommandSpec::new("cargo")
+    let spec = CommandSpec::new("cargo")
         .current_dir(&ctx.workspace_root)
         .env("CLIPPY_CONF_DIR", conf_dir.as_os_str())
         .arg("clippy");
-    spec = append_base_args(spec, &step.args);
-    spec = append_lint_flags(spec);
-    for (key, value) in &step.env {
-        spec = spec.env(key, value);
-    }
-    spec
+    let spec = append_base_args(spec, &step.args);
+    apply_step_env(append_lint_flags(spec), step)
 }
 
 fn append_base_args(spec: CommandSpec, step_args: &[String]) -> CommandSpec {
@@ -136,7 +134,7 @@ fn classify_output(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome
         .any(|finding| finding.severity == Severity::Error);
     if output.exit_code != 0 && !has_lint_errors {
         let fallback = format!("clippy exited with status {}", output.exit_code);
-        return env_error(concise_failure_message(output, fallback));
+        return env_error(TOOL_NAME, concise_failure_message(output, fallback));
     }
     ToolOutcome::Findings(findings)
 }
@@ -277,13 +275,6 @@ fn compute_end_line(rule: &str, location: &Location, workspace_root: &Path) -> O
     let line = location.line()?;
     let source = fs::read_to_string(workspace_root.join(location.path())).ok()?;
     Some(item_end(&source, line))
-}
-
-fn env_error(message: String) -> ToolOutcome {
-    ToolOutcome::EnvironmentError {
-        tool: TOOL_NAME.to_owned(),
-        message,
-    }
 }
 
 #[derive(Deserialize)]

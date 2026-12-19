@@ -61,6 +61,24 @@ struct SharedFlags {
     cwd: Option<PathBuf>,
 }
 
+impl SharedFlags {
+    fn scope_mode(&self) -> ScopeMode {
+        if self.class {
+            ScopeMode::WholeFile
+        } else {
+            ScopeMode::ChangedLines
+        }
+    }
+
+    fn output_mode(&self) -> OutputMode {
+        if self.strict {
+            OutputMode::Strict
+        } else {
+            OutputMode::Default
+        }
+    }
+}
+
 /// Parses raw process arguments into a typed `CliRequest`.
 pub fn parse_args<I, T>(args: I) -> Result<CliRequest, clap::Error>
 where
@@ -76,30 +94,15 @@ fn into_request(raw: RawCli) -> CliRequest {
         Some(RawCommand::Run(args)) => args.flow,
         Some(RawCommand::Check) | None => DEFAULT_FLOW.to_owned(),
     };
-    let flags = raw.flags;
+    let scope_mode = raw.flags.scope_mode();
+    let output_mode = raw.flags.output_mode();
     CliRequest {
         flow_name,
-        scope_mode: scope_mode_from(flags.class),
-        since: flags.since.unwrap_or_else(|| DEFAULT_SINCE.to_owned()),
-        output_mode: output_mode_from(flags.strict),
-        config_dir: flags.config_dir,
-        cwd: flags.cwd,
-    }
-}
-
-fn scope_mode_from(whole_file: bool) -> ScopeMode {
-    if whole_file {
-        ScopeMode::WholeFile
-    } else {
-        ScopeMode::ChangedLines
-    }
-}
-
-fn output_mode_from(strict: bool) -> OutputMode {
-    if strict {
-        OutputMode::Strict
-    } else {
-        OutputMode::Default
+        scope_mode,
+        since: raw.flags.since.unwrap_or_else(|| DEFAULT_SINCE.to_owned()),
+        output_mode,
+        config_dir: raw.flags.config_dir,
+        cwd: raw.flags.cwd,
     }
 }
 

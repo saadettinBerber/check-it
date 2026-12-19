@@ -5,7 +5,9 @@ use std::path::Path;
 use check_it_core::{Finding, FindingKind, Location, Severity, StepSpec, ToolOutcome};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec};
 
-use crate::context::{AdapterContext, concise_failure_message, relative_to_workspace};
+use crate::context::{
+    AdapterContext, apply_step_env, concise_failure_message, env_error, relative_to_workspace,
+};
 
 const DEFAULT_ARGS: &[&str] = &["fmt", "--all", "--", "--check"];
 const DIFF_PREFIX: &str = "Diff in ";
@@ -21,9 +23,7 @@ pub fn run_rustfmt(
     let spec = build_command_spec(step, ctx);
     let output = match runner.run(&spec) {
         Ok(output) => output,
-        Err(err) => {
-            return env_error(err.to_string());
-        }
+        Err(err) => return env_error(TOOL_NAME, err.to_string()),
     };
     classify_output(&output, &ctx.workspace_root)
 }
@@ -37,16 +37,13 @@ pub fn parse_rustfmt_output(output: &str, workspace_root: &Path) -> Vec<Finding>
 }
 
 fn build_command_spec(step: &StepSpec, ctx: &AdapterContext) -> CommandSpec {
-    let mut spec = CommandSpec::new("cargo").current_dir(&ctx.workspace_root);
-    if step.args.is_empty() {
-        spec = spec.args(DEFAULT_ARGS);
+    let spec = CommandSpec::new("cargo").current_dir(&ctx.workspace_root);
+    let spec = if step.args.is_empty() {
+        spec.args(DEFAULT_ARGS)
     } else {
-        spec = spec.args(&step.args);
-    }
-    for (key, value) in &step.env {
-        spec = spec.env(key, value);
-    }
-    spec
+        spec.args(&step.args)
+    };
+    apply_step_env(spec, step)
 }
 
 fn classify_output(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome {
@@ -57,7 +54,7 @@ fn classify_output(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome
         return handle_diff_exit(output, workspace_root);
     }
     let fallback = format!("rustfmt exited with status {}", output.exit_code);
-    env_error(concise_failure_message(output, fallback))
+    env_error(TOOL_NAME, concise_failure_message(output, fallback))
 }
 
 fn handle_diff_exit(output: &CommandOutput, workspace_root: &Path) -> ToolOutcome {
@@ -67,7 +64,7 @@ fn handle_diff_exit(output: &CommandOutput, workspace_root: &Path) -> ToolOutcom
     }
     if findings.is_empty() {
         let fallback = "rustfmt exited with status 1 without diff output".to_owned();
-        return env_error(concise_failure_message(output, fallback));
+        return env_error(TOOL_NAME, concise_failure_message(output, fallback));
     }
     ToolOutcome::Findings(findings)
 }
@@ -88,11 +85,4 @@ fn parse_diff_line(line: &str, workspace_root: &Path) -> Option<Finding> {
         message: FORMAT_HINT.to_owned(),
         end_line: None,
     })
-}
-
-fn env_error(message: String) -> ToolOutcome {
-    ToolOutcome::EnvironmentError {
-        tool: TOOL_NAME.to_owned(),
-        message,
-    }
 }

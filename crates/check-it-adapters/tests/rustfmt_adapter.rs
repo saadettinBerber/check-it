@@ -6,7 +6,9 @@ use check_it_adapters::run_rustfmt;
 use check_it_core::{Finding, FindingKind, Severity, ToolOutcome, collapse_format_findings};
 use check_it_platform::PlatformError;
 
-use common::{RecordingRunner, builtin_step, command_output, context_at};
+use common::{
+    RecordingRunner, assert_env_error, builtin_step, command_output, context_at, unwrap_findings,
+};
 
 const SAMPLE_DIFF: &str = "\
 Diff in /repo/src/lib.rs:12:
@@ -35,19 +37,32 @@ fn parses_rustfmt_diff_lines_and_collapses_per_file() {
 fn returns_environment_error_when_rustfmt_fails_without_diff() {
     let ctx = context_at(PathBuf::from("/repo"), PathBuf::from("/tmp"));
     let step = builtin_step("rustfmt");
-    let no_diff =
-        RecordingRunner::returning(command_output(1, "", "error: 'cargo-fmt' is not installed"));
+    let no_diff = RecordingRunner::returning(command_output(1, "", "'cargo-fmt' not installed"));
     let exit_two = RecordingRunner::returning(command_output(2, "", "invalid option"));
     let missing = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
         program: "cargo".to_owned(),
     });
+
+    assert_env_error(
+        run_rustfmt(&step, &ctx, &no_diff),
+        "rustfmt",
+        "not installed",
+    );
+    assert_env_error(
+        run_rustfmt(&step, &ctx, &exit_two),
+        "rustfmt",
+        "invalid option",
+    );
+    assert_env_error(run_rustfmt(&step, &ctx, &missing), "rustfmt", "not found");
+}
+
+#[test]
+fn returns_empty_findings_when_rustfmt_exits_zero() {
+    let ctx = context_at(PathBuf::from("/repo"), PathBuf::from("/tmp"));
     let clean = RecordingRunner::returning(command_output(0, "", ""));
 
-    assert_env_error_contains(run_rustfmt(&step, &ctx, &no_diff), "not installed");
-    assert_env_error_contains(run_rustfmt(&step, &ctx, &exit_two), "invalid option");
-    assert_env_error_contains(run_rustfmt(&step, &ctx, &missing), "not found");
     assert_eq!(
-        run_rustfmt(&step, &ctx, &clean),
+        run_rustfmt(&builtin_step("rustfmt"), &ctx, &clean),
         ToolOutcome::Findings(Vec::new())
     );
 }
@@ -58,13 +73,6 @@ fn assert_cargo_fmt_call(runner: &RecordingRunner) {
     assert_eq!(recorded[0].program, "cargo");
     assert_eq!(recorded[0].args, vec!["fmt", "--all", "--", "--check"]);
     assert_eq!(recorded[0].cwd, Some(PathBuf::from("/repo")));
-}
-
-fn unwrap_findings(outcome: ToolOutcome) -> Vec<Finding> {
-    let ToolOutcome::Findings(findings) = outcome else {
-        panic!("expected findings, got {outcome:?}");
-    };
-    findings
 }
 
 fn is_rustfmt_format_error(finding: &Finding) -> bool {
@@ -81,15 +89,4 @@ fn assert_collapsed_pair(collapsed: &[Finding]) {
     assert!(collapsed[0].message.contains("4, 12"));
     assert_eq!(collapsed[1].location.path(), "src/main.rs");
     assert_eq!(collapsed[1].location.line(), Some(8));
-}
-
-fn assert_env_error_contains(outcome: ToolOutcome, needle: &str) {
-    assert!(
-        matches!(
-            outcome,
-            ToolOutcome::EnvironmentError { ref tool, ref message }
-                if tool == "rustfmt" && message.contains(needle)
-        ),
-        "expected env error containing '{needle}', got {outcome:?}"
-    );
 }

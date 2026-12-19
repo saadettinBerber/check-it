@@ -7,7 +7,7 @@ use check_it_adapters::{AdapterContext, execute_plan};
 use check_it_config::{LayerPaths, RepoPaths, load_layers};
 use check_it_core::{
     ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, OutputMode,
-    PlanGroup, PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome, apply_shadow_rules,
+    PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome, apply_shadow_rules,
     build_plan, build_report, collapse_format_findings, deduplicate_findings,
     filter_findings_by_scope, merge_layers,
 };
@@ -18,7 +18,7 @@ use crate::cli::CliRequest;
 use crate::log_store::{
     cargo_target_dir_override, prune_old_logs, resolve_log_dir, write_warning_log,
 };
-use crate::preflight::verify_required_tools;
+use crate::preflight::{group_steps, verify_required_tools};
 use crate::render::{render_no_changes, render_report};
 
 /// Outcome returned by the pipeline before writing to OS streams.
@@ -205,12 +205,7 @@ fn run_and_report(input: &RunInput<'_>) -> Report {
 }
 
 fn flatten_steps(plan: &ExecutionPlan) -> Vec<&PlanStep> {
-    plan.groups
-        .iter()
-        .flat_map(|group| match group {
-            PlanGroup::Parallel(steps) | PlanGroup::Serial(steps) => steps.iter(),
-        })
-        .collect()
+    plan.groups.iter().flat_map(group_steps).collect()
 }
 
 fn collect_processed_outcomes(

@@ -4,10 +4,12 @@ use std::fs;
 use std::path::Path;
 
 use check_it_adapters::{item_end, run_clippy};
-use check_it_core::{Finding, Severity, ToolOutcome};
+use check_it_core::{Finding, Severity};
 use tempfile::TempDir;
 
-use common::{RecordingRunner, builtin_step, command_output, context_at};
+use common::{
+    RecordingRunner, assert_env_error, builtin_step, command_output, context_at, unwrap_findings,
+};
 
 #[test]
 fn grades_too_many_lines_warn_up_to_twenty_and_error_above() {
@@ -78,20 +80,16 @@ fn item_end_ignores_braces_inside_strings_and_comments() {
 fn compiler_error_code_returns_environment_error() {
     let tmp = TempDir::new().expect("tempdir");
     let ctx = context_at(tmp.path().to_path_buf(), tmp.path().join("tmp"));
-    let coded = concat!(
-        r#"{"reason":"compiler-message","target":{"kind":["lib"]},"message":{"level":"error","message":"mismatched types","code":{"code":"E0308"},"spans":[{"file_name":"src/lib.rs","line_start":1,"is_primary":true}]}}"#,
-        "\n",
-    );
-    let missing_code = concat!(
-        r#"{"reason":"compiler-message","target":{"kind":["lib"]},"message":{"level":"error","message":"could not compile","code":null,"spans":[]}}"#,
-        "\n",
-    );
+    let step = builtin_step("clippy");
+    let coded = r#"{"reason":"compiler-message","target":{"kind":["lib"]},"message":{"level":"error","message":"mismatched types","code":{"code":"E0308"},"spans":[{"file_name":"src/lib.rs","line_start":1,"is_primary":true}]}}"#;
+    let missing = r#"{"reason":"compiler-message","target":{"kind":["lib"]},"message":{"level":"error","message":"could not compile","code":null,"spans":[]}}"#;
     let r_coded = RecordingRunner::returning(command_output(101, coded, ""));
-    let r_missing = RecordingRunner::returning(command_output(101, missing_code, ""));
+    let r_missing = RecordingRunner::returning(command_output(101, missing, ""));
 
-    assert_env_error_contains(run_clippy(&builtin_step("clippy"), &ctx, &r_coded), "E0308");
-    assert_env_error_contains(
-        run_clippy(&builtin_step("clippy"), &ctx, &r_missing),
+    assert_env_error(run_clippy(&step, &ctx, &r_coded), "clippy", "E0308");
+    assert_env_error(
+        run_clippy(&step, &ctx, &r_missing),
+        "clippy",
         "could not compile",
     );
 }
@@ -117,13 +115,6 @@ fn summarize_findings(findings: &[Finding]) -> Vec<(&str, Option<usize>, Severit
         .collect()
 }
 
-fn unwrap_findings(outcome: ToolOutcome) -> Vec<Finding> {
-    let ToolOutcome::Findings(findings) = outcome else {
-        panic!("expected findings, got {outcome:?}");
-    };
-    findings
-}
-
 fn assert_clippy_invocation(runner: &RecordingRunner) {
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);
@@ -135,15 +126,4 @@ fn assert_clippy_invocation(runner: &RecordingRunner) {
     );
     assert!(calls[0].args.iter().any(|a| a == "--message-format=json"));
     assert!(calls[0].args.iter().any(|a| a == "clippy::too_many_lines"));
-}
-
-fn assert_env_error_contains(outcome: ToolOutcome, needle: &str) {
-    assert!(
-        matches!(
-            outcome,
-            ToolOutcome::EnvironmentError { ref tool, ref message }
-                if tool == "clippy" && message.contains(needle)
-        ),
-        "expected clippy env error containing '{needle}', got {outcome:?}"
-    );
 }
