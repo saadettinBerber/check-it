@@ -20,7 +20,8 @@ const DATAFLOW_JAR: &str = "dataflow-errorprone-3.41.0-eisop1.jar";
 #[test]
 fn groups_maven_modules_and_parses_error_and_warning_findings() {
     let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_java_workspace(&tmp, true);
+    let mut ctx = setup_java_workspace(&tmp);
+    seed_ep_jars(&ctx);
     ctx.diff_scope = Some(whole_file_scope(&[
         "mod-a/src/main/java/com/example/A.java",
         "mod-b/src/main/java/com/example/B.java",
@@ -45,7 +46,8 @@ fn returns_env_error_for_missing_pom_jars_or_plain_javac_errors() {
 #[test]
 fn uses_join_paths_and_reuses_existing_classpath() {
     let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_java_workspace(&tmp, true);
+    let mut ctx = setup_java_workspace(&tmp);
+    seed_ep_jars(&ctx);
     let existing = std::env::join_paths([PathBuf::from("libs/a.jar"), PathBuf::from("libs/b.jar")])
         .expect("join fixture cp")
         .to_string_lossy()
@@ -68,7 +70,8 @@ fn uses_join_paths_and_reuses_existing_classpath() {
 
 fn assert_missing_pom_error() {
     let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_java_workspace(&tmp, true);
+    let mut ctx = setup_java_workspace(&tmp);
+    seed_ep_jars(&ctx);
     fs::remove_file(ctx.workspace_root.join("pom.xml")).expect("remove pom");
     ctx.diff_scope = Some(whole_file_scope(&["src/main/java/com/example/App.java"]));
     let runner = RecordingRunner::returning(command_output(0, "", ""));
@@ -81,7 +84,7 @@ fn assert_missing_pom_error() {
 
 fn assert_missing_jar_error() {
     let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_java_workspace(&tmp, false);
+    let mut ctx = setup_java_workspace(&tmp);
     ctx.diff_scope = Some(whole_file_scope(&["src/main/java/com/example/App.java"]));
     let runner = RecordingRunner::returning(command_output(0, "", ""));
     assert_env_error(
@@ -93,7 +96,8 @@ fn assert_missing_jar_error() {
 
 fn assert_plain_javac_error() {
     let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_java_workspace(&tmp, true);
+    let mut ctx = setup_java_workspace(&tmp);
+    seed_ep_jars(&ctx);
     write_file(
         &ctx.workspace_root.join("target/classpath.txt"),
         "libs/a.jar",
@@ -155,7 +159,12 @@ fn assert_maven_and_javac_calls(calls: &[CommandSpec]) {
 
 fn assert_jdk_flags_and_joined_paths(spec: &CommandSpec, ctx: &AdapterContext) {
     let args = args_of(spec);
-    for pkg in [
+    assert_jdk_flags(&args);
+    assert_joined_paths(&args, ctx);
+}
+
+fn assert_jdk_flags(args: &[String]) {
+    let exports = [
         "api",
         "file",
         "main",
@@ -164,22 +173,35 @@ fn assert_jdk_flags_and_joined_paths(spec: &CommandSpec, ctx: &AdapterContext) {
         "processing",
         "tree",
         "util",
+    ];
+    assert_module_access_flags(args, "exports", &exports);
+    assert_module_access_flags(args, "opens", &["code", "comp"]);
+    assert_compiler_flags(args);
+}
+
+fn assert_module_access_flags(args: &[String], kind: &str, pkgs: &[&str]) {
+    for pkg in pkgs {
+        let flag = format!("-J--add-{kind}=jdk.compiler/com.sun.tools.javac.{pkg}=ALL-UNNAMED");
+        assert!(args.contains(&flag), "missing {flag}");
+    }
+}
+
+fn assert_compiler_flags(args: &[String]) {
+    for flag in [
+        "-XDcompilePolicy=simple",
+        "-XDaddTypeAnnotationsToSymbol=true",
+        "--should-stop=ifError=FLOW",
+        "-Xplugin:ErrorProne -XepDisableWarningsInGeneratedCode",
     ] {
-        let flag = format!("-J--add-exports=jdk.compiler/com.sun.tools.javac.{pkg}=ALL-UNNAMED");
-        assert!(args.contains(&flag), "missing {flag}");
+        assert!(args.contains(&flag.to_owned()), "missing {flag}");
     }
-    for pkg in ["code", "comp"] {
-        let flag = format!("-J--add-opens=jdk.compiler/com.sun.tools.javac.{pkg}=ALL-UNNAMED");
-        assert!(args.contains(&flag), "missing {flag}");
-    }
-    assert!(args.contains(&"-XDcompilePolicy=simple".to_owned()));
-    assert!(args.contains(&"-XDaddTypeAnnotationsToSymbol=true".to_owned()));
-    assert!(args.contains(&"--should-stop=ifError=FLOW".to_owned()));
-    assert!(args.contains(&"-Xplugin:ErrorProne -XepDisableWarningsInGeneratedCode".to_owned()));
-    let cp_paths = split_flag_paths(&args, "-cp");
+}
+
+fn assert_joined_paths(args: &[String], ctx: &AdapterContext) {
+    let cp_paths = split_flag_paths(args, "-cp");
     assert!(cp_paths.contains(&PathBuf::from("libs/a.jar")));
     assert!(cp_paths.contains(&PathBuf::from("libs/b.jar")));
-    let pp_paths = split_flag_paths(&args, "-processorpath");
+    let pp_paths = split_flag_paths(args, "-processorpath");
     assert!(pp_paths.contains(&ctx.data_dir.join(CORE_JAR)));
     assert!(pp_paths.contains(&ctx.data_dir.join(DATAFLOW_JAR)));
 }
@@ -192,16 +214,16 @@ fn split_flag_paths(args: &[String], flag: &str) -> Vec<PathBuf> {
     std::env::split_paths(&args[idx + 1]).collect()
 }
 
-fn setup_java_workspace(tmp: &TempDir, with_jars: bool) -> AdapterContext {
+fn setup_java_workspace(tmp: &TempDir) -> AdapterContext {
     let root = tmp.path().join("repo");
     let temp = tmp.path().join("temp");
     write_file(&root.join("pom.xml"), "<project/>");
-    let ctx = context_at(root, temp);
-    if with_jars {
-        write_file(&ctx.data_dir.join(CORE_JAR), "jar");
-        write_file(&ctx.data_dir.join(DATAFLOW_JAR), "jar");
-    }
-    ctx
+    context_at(root, temp)
+}
+
+fn seed_ep_jars(ctx: &AdapterContext) {
+    write_file(&ctx.data_dir.join(CORE_JAR), "jar");
+    write_file(&ctx.data_dir.join(DATAFLOW_JAR), "jar");
 }
 
 fn whole_file_scope(paths: &[&str]) -> DiffScope {

@@ -6,12 +6,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use check_it_core::{ExecutionPlan, FormatMode, PlanGroup, PlanStep, StepKind, ToolOutcome};
 use check_it_platform::CommandRunner;
 
+use crate::cargo_mutants::run_cargo_mutants;
 use crate::checkstyle::run_checkstyle;
 use crate::clippy::run_clippy;
 use crate::context::{AdapterContext, env_error};
 use crate::custom::run_custom_step;
+use crate::error_prone::run_error_prone;
 use crate::java_format::run_java_format;
 use crate::law_of_demeter::run_law_of_demeter;
+use crate::pit::run_pit;
 use crate::rustfmt::run_rustfmt;
 
 /// Executes every group in `plan`, returning outcomes strictly in plan order.
@@ -64,10 +67,16 @@ fn run_serial(
     ctx: &AdapterContext,
     runner: &dyn CommandRunner,
 ) -> Vec<ToolOutcome> {
-    steps
-        .iter()
-        .map(|plan_step| execute_step_guarded(plan_step, ctx, runner))
-        .collect()
+    let mut outcomes = Vec::with_capacity(steps.len());
+    for plan_step in steps {
+        let outcome = execute_step_guarded(plan_step, ctx, runner);
+        let failed = matches!(outcome, ToolOutcome::EnvironmentError { .. });
+        outcomes.push(outcome);
+        if failed {
+            break;
+        }
+    }
+    outcomes
 }
 
 fn run_parallel(
@@ -122,6 +131,9 @@ fn execute_step(
             "google-java-format" => run_java_format(plan_step, ctx, runner),
             "checkstyle" => run_checkstyle(plan_step, ctx, runner),
             "law-of-demeter" => run_law_of_demeter(plan_step, ctx, runner),
+            "cargo-mutants" => run_cargo_mutants(plan_step, ctx, runner),
+            "error-prone" => run_error_prone(plan_step, ctx, runner),
+            "pit" => run_pit(plan_step, ctx, runner),
             other => env_error(&step.id, format!("unsupported builtin tool: {other}")),
         },
         StepKind::Argv(_) | StepKind::Shell(_) => run_custom_step(step, ctx, runner),

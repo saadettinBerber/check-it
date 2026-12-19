@@ -48,6 +48,35 @@ const SAMPLE_MUTATIONS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn maps_changed_main_and_test_files_to_pit_targets_excluding_it() {
     let tmp = TempDir::new().expect("create tempdir");
     let mut ctx = setup_pit_workspace(&tmp);
+    seed_target_mapping_sources(&mut ctx);
+    let runner = RecordingRunner::with_fn(|spec| respond_with_report(spec, ""));
+
+    let findings = unwrap_scoped_findings(run_pit(&pit_step(), &ctx, &runner));
+
+    assert!(findings.is_empty());
+    assert_pit_target_args(&args_of(&runner.calls()[0]));
+}
+
+#[test]
+fn runs_single_maven_command_for_build_classpath_and_pit() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let mut ctx = setup_pit_workspace(&tmp);
+    write_file(
+        &ctx.workspace_root.join("target/pit-reports/mutations.xml"),
+        "stale",
+    );
+    ctx.diff_scope = Some(whole_file_scope(&["src/main/java/com/example/Calc.java"]));
+    let jar_path = ctx.data_dir.join(PIT_JUNIT5_JAR);
+    let runner = RecordingRunner::with_fn(assert_stale_removed_and_respond);
+
+    let _ = unwrap_scoped_findings(run_pit(&pit_step(), &ctx, &runner));
+
+    assert_eq!(runner.calls().len(), 1);
+    assert_eq!(runner.calls()[0].program, "mvn");
+    assert_pit_maven_args(&args_of(&runner.calls()[0]), &jar_path);
+}
+
+fn seed_target_mapping_sources(ctx: &mut AdapterContext) {
     write_file(
         &ctx.workspace_root
             .join("src/main/java/com/example/Calc.java"),
@@ -63,57 +92,39 @@ fn maps_changed_main_and_test_files_to_pit_targets_excluding_it() {
         "src/test/java/com/example/OrderIT.java",
         "src/test/java/com/example/GhostTest.java",
     ]));
-    let runner = RecordingRunner::with_fn(|spec| respond_with_report(spec, ""));
-
-    let findings = unwrap_scoped_findings(run_pit(&pit_step(), &ctx, &runner));
-
-    assert!(findings.is_empty());
-    let args = args_of(&runner.calls()[0]);
-    assert_arg_eq(
-        &args,
-        "-DtargetClasses=com.example.Calc,com.example.Calc$*,com.example.Order,com.example.Order$*",
-    );
-    assert_arg_eq(&args, "-DtargetTests=com.example.*Test,com.example.*Tests");
-    assert_arg_eq(&args, "-DexcludedTestClasses=*IT");
 }
 
-#[test]
-fn runs_single_maven_command_for_build_classpath_and_pit() {
-    let tmp = TempDir::new().expect("create tempdir");
-    let mut ctx = setup_pit_workspace(&tmp);
-    write_file(
-        &ctx.workspace_root.join("target/pit-reports/mutations.xml"),
-        "stale",
+fn assert_pit_target_args(args: &[String]) {
+    assert_arg_eq(
+        args,
+        "-DtargetClasses=com.example.Calc,com.example.Calc$*,com.example.Order,com.example.Order$*",
     );
-    ctx.diff_scope = Some(whole_file_scope(&["src/main/java/com/example/Calc.java"]));
-    let jar_path = ctx.data_dir.join(PIT_JUNIT5_JAR);
-    let runner = RecordingRunner::with_fn(move |spec| {
-        let report = spec
-            .cwd
-            .as_ref()
-            .expect("cwd")
-            .join("target/pit-reports/mutations.xml");
-        assert!(
-            !report.exists(),
-            "stale mutations.xml must be removed before maven"
-        );
-        respond_with_report(spec, "")
-    });
+    assert_arg_eq(args, "-DtargetTests=com.example.*Test,com.example.*Tests");
+    assert_arg_eq(args, "-DexcludedTestClasses=*IT");
+}
 
-    let _ = unwrap_scoped_findings(run_pit(&pit_step(), &ctx, &runner));
+fn assert_stale_removed_and_respond(
+    spec: &CommandSpec,
+) -> Result<check_it_platform::CommandOutput, check_it_platform::PlatformError> {
+    let report = spec
+        .cwd
+        .as_ref()
+        .expect("cwd")
+        .join("target/pit-reports/mutations.xml");
+    assert!(!report.exists(), "stale mutations.xml must be removed");
+    respond_with_report(spec, "")
+}
 
-    assert_eq!(runner.calls().len(), 1);
-    let args = args_of(&runner.calls()[0]);
-    assert_eq!(runner.calls()[0].program, "mvn");
+fn assert_pit_maven_args(args: &[String], jar_path: &Path) {
     assert!(args.contains(&"process-test-classes".to_owned()));
     assert!(args.contains(&"dependency:build-classpath".to_owned()));
     assert!(args.contains(&"org.pitest:pitest-maven:1.30.2:mutationCoverage".to_owned()));
     assert_arg_eq(
-        &args,
+        args,
         &format!("-DadditionalClasspathElements={}", jar_path.display()),
     );
-    assert_arg_eq(&args, "-DoutputFormats=XML,HTML");
-    assert_arg_eq(&args, "-DtimestampedReports=false");
+    assert_arg_eq(args, "-DoutputFormats=XML,HTML");
+    assert_arg_eq(args, "-DtimestampedReports=false");
 }
 
 #[test]
