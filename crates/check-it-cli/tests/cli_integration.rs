@@ -5,91 +5,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_check-it");
-
-struct TestEnv {
-    _root: TempDir,
-    repo: PathBuf,
-    config_dir: PathBuf,
-    temp_dir: PathBuf,
-    stub_bin: PathBuf,
-}
-
-impl TestEnv {
-    fn new() -> Self {
-        let root = TempDir::new().expect("create temp root");
-        let repo = root.path().join("repo");
-        let config_dir = root.path().join("config");
-        let temp_dir = root.path().join("temp");
-        let stub_bin = root.path().join("bin");
-        fs::create_dir_all(&repo).expect("create repo dir");
-        fs::create_dir_all(&config_dir).expect("create config dir");
-        fs::create_dir_all(&temp_dir).expect("create temp dir");
-        fs::create_dir_all(&stub_bin).expect("create stub bin dir");
-        let env = Self {
-            _root: root,
-            repo,
-            config_dir,
-            temp_dir,
-            stub_bin,
-        };
-        env.install_cargo_stub();
-        env.install_rustfmt_stub();
-        env
-    }
-
-    fn init_git_repo(&self) {
-        self.git(&["init"]);
-        self.git(&["config", "user.email", "test@example.com"]);
-        self.git(&["config", "user.name", "Test User"]);
-        self.write_file(
-            "Cargo.toml",
-            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        );
-        self.write_file("src/lib.rs", "pub fn a() {}\npub fn b() {}\npub fn c() {}\n");
-        self.git(&["add", "."]);
-        self.git(&["commit", "-m", "chore: init"]);
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(&self.repo)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    fn git_dir(&self) -> PathBuf {
-        let raw = self.git(&["rev-parse", "--git-dir"]);
-        let path = PathBuf::from(raw);
-        if path.is_relative() {
-            self.repo.join(path)
-        } else {
-            path
-        }
-    }
-
-    fn write_file(&self, rel: &str, content: &str) -> PathBuf {
-        let full = self.repo.join(rel);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).expect("create parent dirs");
-        }
-        fs::write(&full, content).expect("write file");
-        full
-    }
-
-    fn write_config(&self, dir: &Path, name: &str, content: &str) {
-        fs::create_dir_all(dir).expect("create config parent");
-        fs::write(dir.join(name), content).expect("write config file");
-    }
-
-    fn install_cargo_stub(&self) {
-        let script = r#"#!/bin/sh
+const CARGO_STUB: &str = r#"#!/bin/sh
 if [ -n "${STUB_RECORD_ARGS_FILE:-}" ]; then
   printf '%s\n' "$*" >> "$STUB_RECORD_ARGS_FILE"
 fi
@@ -106,38 +22,138 @@ case "$1" in
     fi
     exit "${STUB_CLIPPY_EXIT:-0}"
     ;;
-  *)
-    exit 0
-    ;;
+  *) exit 0 ;;
 esac
 "#;
-        write_executable(&self.stub_bin.join("cargo"), script);
+
+struct TestEnv {
+    _root: TempDir,
+    repo: PathBuf,
+    config_dir: PathBuf,
+    temp_dir: PathBuf,
+    stub_bin: PathBuf,
+}
+
+impl TestEnv {
+    fn new() -> Self {
+        let root = TempDir::new().expect("create temp root");
+        let env = Self {
+            repo: make_dir(root.path().join("repo")),
+            config_dir: make_dir(root.path().join("config")),
+            temp_dir: make_dir(root.path().join("temp")),
+            stub_bin: make_dir(root.path().join("bin")),
+            _root: root,
+        };
+        env.install_stubs();
+        env
     }
 
-    fn install_rustfmt_stub(&self) {
+    fn init_git_repo(&self) {
+        self.git(&["init"]);
+        self.git(&["config", "user.email", "test@example.com"]);
+        self.git(&["config", "user.name", "Test User"]);
+        let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        self.write_file("Cargo.toml", manifest);
+        self.write_file(
+            "src/lib.rs",
+            "pub fn a() {}\npub fn b() {}\npub fn c() {}\n",
+        );
+        self.git(&["add", "."]);
+        self.git(&["commit", "-m", "chore: init"]);
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(&self.repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?} failed: {stderr}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        let raw = PathBuf::from(self.git(&["rev-parse", "--git-dir"]));
+        if raw.is_relative() {
+            self.repo.join(raw)
+        } else {
+            raw
+        }
+    }
+
+    fn write_file(&self, rel: &str, content: &str) -> PathBuf {
+        write_text(&self.repo.join(rel), content)
+    }
+
+    fn write_config_at(&self, path: PathBuf, content: &str) {
+        write_text(&path, content);
+    }
+
+    fn install_stubs(&self) {
+        write_executable(&self.stub_bin.join("cargo"), CARGO_STUB);
         write_executable(&self.stub_bin.join("rustfmt"), "#!/bin/sh\nexit 0\n");
+        // Temporary stub for check-it-config's current `requires: ["cargo", "clippy"]`
+        // alongside the real cargo subcommand binary name `cargo-clippy`.
+        write_executable(&self.stub_bin.join("clippy"), "#!/bin/sh\nexit 0\n");
+        write_executable(&self.stub_bin.join("cargo-clippy"), "#!/bin/sh\nexit 0\n");
     }
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(BIN);
         let parent_path = std::env::var("PATH").unwrap_or_default();
         let path_val = format!("{}:{parent_path}", self.stub_bin.display());
-        cmd.arg("--config-dir")
+        cmd.args(["--config-dir"])
             .arg(&self.config_dir)
-            .arg("--cwd")
+            .args(["--cwd"])
             .arg(&self.repo)
             .env("PATH", path_val)
             .env("CHECK_IT_TEMP_DIR", &self.temp_dir)
             .env_remove("CARGO_TARGET_DIR");
         cmd
     }
+
+    fn write_clippy_fixture(&self, lines: &[String]) -> PathBuf {
+        let path = self.temp_dir.join("clippy.json");
+        write_text(&path, &format!("{}\n", lines.join("\n")))
+    }
+}
+
+struct ClippyDiag<'a> {
+    level: &'a str,
+    rule: &'a str,
+    file: &'a str,
+    line: usize,
+    message: &'a str,
+}
+
+impl ClippyDiag<'_> {
+    fn to_json_line(&self) -> String {
+        format!(
+            r#"{{"reason":"compiler-message","target":{{"kind":["lib"]}},"message":{{"level":"{}","code":{{"code":"clippy::{}"}},"message":"{}","spans":[{{"file_name":"{}","line_start":{},"is_primary":true}}]}}}}"#,
+            self.level, self.rule, self.message, self.file, self.line
+        )
+    }
+}
+
+fn make_dir(path: PathBuf) -> PathBuf {
+    fs::create_dir_all(&path).expect("create dir");
+    path
+}
+
+fn write_text(path: &Path, content: &str) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    fs::write(path, content).expect("write file");
+    path.to_path_buf()
 }
 
 #[cfg(unix)]
 fn write_executable(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
 
-    fs::write(path, body).expect("write stub executable");
+    write_text(path, body);
     let mut perms = fs::metadata(path).expect("stub metadata").permissions();
     perms.set_mode(0o755);
     fs::set_permissions(path, perms).expect("chmod stub");
@@ -145,7 +161,7 @@ fn write_executable(path: &Path, body: &str) {
 
 #[cfg(not(unix))]
 fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).expect("write stub executable");
+    write_text(path, body);
 }
 
 fn stdout_str(output: &Output) -> String {
@@ -156,80 +172,61 @@ fn stderr_str(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn clippy_diagnostic_line(level: &str, rule: &str, file: &str, line: usize, msg: &str) -> String {
-    format!(
-        r#"{{"reason":"compiler-message","target":{{"kind":["lib"]}},"message":{{"level":"{level}","code":{{"code":"clippy::{rule}"}},"message":"{msg}","spans":[{{"file_name":"{file}","line_start":{line},"is_primary":true}}]}}}}"#
-    )
-}
-
-#[test]
-fn runs_check_flow_with_class_since_and_strict_flags() {
+fn setup_changed_line_repo() -> (TestEnv, String, PathBuf) {
     let env = TestEnv::new();
     env.init_git_repo();
-    let base_commit = env.git(&["rev-parse", "HEAD"]);
+    let base = env.git(&["rev-parse", "HEAD"]);
     env.write_file(
         "src/lib.rs",
         "pub fn a() {}\npub fn b() {}\npub fn c_changed() {}\n",
     );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "chore: change line 3"]);
+    let warn = ClippyDiag {
+        level: "warning",
+        rule: "wildcard_imports",
+        file: "src/lib.rs",
+        line: 1,
+        message: "wildcard import on untouched line",
+    };
+    let fixture = env.write_clippy_fixture(&[warn.to_json_line()]);
+    (env, base, fixture)
+}
 
-    let clippy_file = env.temp_dir.join("clippy.json");
-    let warn_line = clippy_diagnostic_line(
-        "warning",
-        "wildcard_imports",
-        "src/lib.rs",
-        1,
-        "wildcard import on untouched line",
-    );
-    fs::write(&clippy_file, format!("{warn_line}\n")).expect("write clippy fixture");
-
-    let changed_only = env
-        .command()
-        .args(["check", "--since", &base_commit, "--strict"])
-        .env("STUB_CLIPPY_JSON_FILE", &clippy_file)
+fn run_check_with_fixture(env: &TestEnv, args: &[&str], fixture: &Path) -> Output {
+    env.command()
+        .args(args)
+        .env("STUB_CLIPPY_JSON_FILE", fixture)
         .output()
-        .expect("run changed-lines check");
-    assert_eq!(changed_only.status.code(), Some(0), "stderr: {}", stderr_str(&changed_only));
-    assert!(stdout_str(&changed_only).contains("OK"), "stdout: {}", stdout_str(&changed_only));
+        .expect("run check-it check")
+}
 
-    let whole_file = env
-        .command()
-        .args(["check", "--class", "--since", &base_commit, "--strict"])
-        .env("STUB_CLIPPY_JSON_FILE", &clippy_file)
-        .output()
-        .expect("run --class --strict check");
-    assert_eq!(whole_file.status.code(), Some(1), "stderr: {}", stderr_str(&whole_file));
-    let out = stdout_str(&whole_file);
-    assert!(out.contains("src/lib.rs"), "stdout: {out}");
-    assert!(out.contains("wildcard_imports"), "stdout: {out}");
+#[test]
+fn runs_check_flow_with_class_since_and_strict_flags() {
+    let (env, base, fixture) = setup_changed_line_repo();
+    let changed_only =
+        run_check_with_fixture(&env, &["check", "--since", &base, "--strict"], &fixture);
+    assert_eq!(changed_only.status.code(), Some(0));
+    assert!(stdout_str(&changed_only).contains("OK"));
+
+    let class_args = ["check", "--class", "--since", &base, "--strict"];
+    let whole_file = run_check_with_fixture(&env, &class_args, &fixture);
+    assert_eq!(whole_file.status.code(), Some(1));
+    assert!(stdout_str(&whole_file).contains("src/lib.rs"));
+    assert!(stdout_str(&whole_file).contains("wildcard_imports"));
     assert_eq!(stderr_str(&whole_file), "");
 }
 
 #[test]
 fn runs_named_custom_flow_without_requiring_git_when_not_diff_scoped() {
     let env = TestEnv::new();
-    let config = r#"schema_version: 1
-steps:
-  echo_ok:
-    kind: custom
-    argv: ["sh", "-c", "printf hello"]
-    requires: ["sh"]
-flows:
-  greet:
-    diff_scoped: false
-    serial: ["echo_ok"]
-"#;
-    env.write_config(&env.repo, ".check-it.yaml", config);
+    let config = "schema_version: 1\nsteps:\n  echo_ok:\n    kind: custom\n    argv: [\"sh\", \"-c\", \"printf hello\"]\n    requires: [\"sh\"]\nflows:\n  greet:\n    diff_scoped: false\n    serial: [\"echo_ok\"]\n";
+    env.write_config_at(env.repo.join(".check-it.yaml"), config);
 
-    let output = env
-        .command()
-        .args(["run", "greet"])
-        .output()
-        .expect("run custom flow outside git");
+    let output = env.command().args(["run", "greet"]).output().expect("run");
 
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr_str(&output));
-    assert!(stdout_str(&output).contains("OK"), "stdout: {}", stdout_str(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_str(&output));
+    assert!(stdout_str(&output).contains("OK"));
     assert_eq!(stderr_str(&output), "");
 }
 
@@ -237,36 +234,20 @@ flows:
 fn reports_missing_required_tool_with_step_and_layer_on_stderr_exit_two() {
     let env = TestEnv::new();
     env.init_git_repo();
-    let missing_tool = "definitely-missing-check-it-tool-xyz";
+    let tool = "definitely-missing-check-it-tool-xyz";
     let config = format!(
-        r#"schema_version: 1
-steps:
-  custom_lint:
-    kind: custom
-    argv: ["{missing_tool}"]
-    requires: ["{missing_tool}"]
-flows:
-  custom_check:
-    diff_scoped: false
-    serial: ["custom_lint"]
-"#
+        "schema_version: 1\nsteps:\n  custom_lint:\n    kind: custom\n    argv: [\"{tool}\"]\n    requires: [\"{tool}\"]\nflows:\n  custom_check:\n    diff_scoped: false\n    serial: [\"custom_lint\"]\n"
     );
-    env.write_config(&env.git_dir(), "check-it.yaml", &config);
+    env.write_config_at(env.git_dir().join("check-it.yaml"), &config);
 
     let output = env
         .command()
         .args(["run", "custom_check"])
         .output()
-        .expect("run flow with missing tool");
-
+        .expect("run");
+    let err = stderr_str(&output);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout_str(&output), "");
-    let err = stderr_str(&output);
-    assert!(err.contains(missing_tool), "stderr: {err}");
-    assert!(err.contains("custom_lint"), "stderr: {err}");
-    assert!(
-        err.to_ascii_lowercase().contains("git-dir")
-            || err.to_ascii_lowercase().contains("worktree"),
-        "stderr: {err}"
-    );
+    assert!(err.contains(tool) && err.contains("custom_lint"), "{err}");
+    assert!(err.to_ascii_lowercase().contains("git-dir"), "{err}");
 }
