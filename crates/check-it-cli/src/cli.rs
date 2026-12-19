@@ -172,4 +172,25 @@ mod tests {
         let err = parse_args(["check-it", "--unknown"]).expect_err("unknown flag fails");
         assert_eq!(err.exit_code(), 2);
     }
+
+    #[test]
+    fn parses_final_with_optional_base_branch() {
+        let bare = parse_args(["check-it", "final"]).expect("bare final parses");
+        assert_eq!(bare.flow_name, "final");
+        assert_eq!(bare.scope_mode, ScopeMode::WholeFile);
+
+        let with_base = parse_args(["check-it", "final", "origin/main"]).expect("final base");
+        assert_eq!(with_base.flow_name, "final");
+        assert_eq!(with_base.scope_mode, ScopeMode::WholeFile);
+    }
+
+    #[test]
+    fn parses_doctor_with_install_and_all_flags() {
+        let bare = parse_args(["check-it", "doctor"]).expect("bare doctor parses");
+        assert_eq!(bare.flow_name, "doctor");
+
+        let full =
+            parse_args(["check-it", "doctor", "--install", "--all"]).expect("doctor flags parse");
+        assert_eq!(full.flow_name, "doctor");
+    }
 }
