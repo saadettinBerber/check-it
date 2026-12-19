@@ -76,3 +76,82 @@ fn strip_workspace_prefix(path: &str, root: &str) -> String {
 fn first_non_empty_line(stream: &str) -> Option<&str> {
     stream.lines().map(str::trim).find(|line| !line.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    use tempfile::TempDir;
+
+    use super::{JarLookup, resolve_tool_jar, write_file_idempotent_atomic};
+
+    fn create_file(path: &Path, content: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(path, content).expect("write fixture file");
+    }
+
+    fn file_mtime(path: &Path) -> SystemTime {
+        fs::metadata(path).expect("metadata").modified().expect("mtime")
+    }
+
+    fn set_older_mtime(path: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(120);
+        let file = fs::File::options().write(true).open(path).expect("open");
+        file.set_modified(old).expect("set_modified");
+    }
+
+    fn assert_no_temp_leftovers(dir: &Path) {
+        for entry in fs::read_dir(dir).expect("read_dir") {
+            let name = entry.expect("entry").file_name();
+            assert!(!name.to_string_lossy().ends_with(".tmp"));
+        }
+    }
+
+    #[test]
+    fn resolves_tool_jar_from_env_then_data_dir_then_legacy_dir() {
+        let tmp = TempDir::new().expect("tempdir");
+        let env_jar = tmp.path().join("env/tool.jar");
+        let data_dir = tmp.path().join("data");
+        let legacy_dir = tmp.path().join("legacy");
+        let data_jar = data_dir.join("tool.jar");
+        let legacy_jar = legacy_dir.join("tool.jar");
+        create_file(&legacy_jar, b"legacy");
+        let empty = BTreeMap::new();
+        let env = BTreeMap::from([("TOOL_JAR".to_owned(), env_jar.to_string_lossy().into_owned())]);
+        let lookup = |step_env: &BTreeMap<String, String>| JarLookup {
+            step_env,
+            env_key: "TOOL_JAR",
+            jar_name: "tool.jar",
+            data_dir: &data_dir,
+            legacy_dir: Some(&legacy_dir),
+        };
+        assert_eq!(resolve_tool_jar(&lookup(&empty)), Some(legacy_jar));
+        create_file(&data_jar, b"data");
+        assert_eq!(resolve_tool_jar(&lookup(&empty)), Some(data_jar.clone()));
+        assert_eq!(resolve_tool_jar(&lookup(&env)), Some(data_jar));
+        create_file(&env_jar, b"env");
+        assert_eq!(resolve_tool_jar(&lookup(&env)), Some(env_jar));
+    }
+
+    #[test]
+    fn writes_file_idempotently_and_atomically() {
+        let tmp = TempDir::new().expect("tempdir");
+        let dir = tmp.path().join("nested");
+        let first = write_file_idempotent_atomic(&dir, "rules.xml", b"<rules/>").expect("write");
+        assert_eq!(fs::read(&first).expect("read"), b"<rules/>");
+        assert_no_temp_leftovers(&dir);
+        set_older_mtime(&first);
+        let before = file_mtime(&first);
+        let second = write_file_idempotent_atomic(&dir, "rules.xml", b"<rules/>").expect("same");
+        assert_eq!(second, first);
+        assert_eq!(file_mtime(&first), before);
+        write_file_idempotent_atomic(&dir, "rules.xml", b"<rules v='2'/>").expect("update");
+        assert_eq!(fs::read(&first).expect("read updated"), b"<rules v='2'/>");
+        assert_no_temp_leftovers(&dir);
+    }
+}
