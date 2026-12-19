@@ -8,9 +8,11 @@ use check_it_adapters::AdapterContext;
 use check_it_core::{LayerOrigin, StepKind, StepSpec};
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, PlatformError};
 
+type Responder = Box<dyn Fn(&CommandSpec) -> Result<CommandOutput, PlatformError> + Send + Sync>;
+
 pub struct RecordingRunner {
     calls: Arc<Mutex<Vec<CommandSpec>>>,
-    responder: Box<dyn Fn(&CommandSpec) -> Result<CommandOutput, PlatformError> + Send + Sync>,
+    responder: Responder,
 }
 
 impl RecordingRunner {
