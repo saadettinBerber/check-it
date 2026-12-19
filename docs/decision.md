@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**20 Aralık 2026** · **Faz 1 (`ff574a7`, `75/75` test) ve Faz 2 (`D8`–`D11`, `R4`: `84a776c`, ArchUnit sınır testleri, dogfooding, `R4` sonrası belgesiz okuma: `07ed13a`, `117/117` test yeşil) tamamlandı ve `main` dalına birleştirildi.** Faz 3 (`check-it final [base-branch]` ve `check-it doctor`) kullanıcı kararı bekliyor.
+**20 Aralık 2026** · **Faz 1 (`ff574a7`, `75/75` test) ve Faz 2 (`D8`–`D11`, `R4`: `84a776c`, ArchUnit sınır testleri, dogfooding, `R4` sonrası belgesiz okuma: `07ed13a`, `117/117` test yeşil) tamamlandı ve `main` dalına birleştirildi.** **Faz 3 planı hazırlandı** (`D12`–`D15`, `R5`, Linux Docker doğrulaması ve `R5` sonrası belgesiz okuma — `final`, `doctor` ve SHA-256 doğrulamalı otomatik JAR kurulumu); bağımsız Helium incelemesi sonrası kullanıcı onayı bekleniyor.
 
 ## Kaynaklar
 
@@ -57,6 +57,33 @@
 | [`D9-saadettinBerber`](plans/D9-saadettinBerber.md) — Biçimlendirme adaptörleri (`rustfmt` + `google-java-format`) | `rustfmt` `FormatMode::Apply` (`cargo fmt --all`) ve `google-java-format` (`--add-exports`, `--aosp`, `--lines`, saf Rust CRLF/`\` satır farkı, `--replace`, eksik JAR → `2`) dış bağımlılık eklemeden sahte `CommandRunner` testleriyle doğrulanır. | Tamamlandı (`R4`: `84a776c`) |
 | [`D10-saadettinBerber`](plans/D10-saadettinBerber.md) — Java analiz adaptörleri (`java_ast`, `checkstyle`, `law-of-demeter`) | Checkstyle `-t` AST (hata → `2`), gömülü `checkstyle.xml`/`checkstyle-test.xml` + `--max-body <N>` (doğrudan `N`) + `java-check-suppressions.xml` (`-p`) + metot/sınıf-satırı kapsamı (`ScopedFindings`) ve `law-of-demeter` (Maven/main yoksa atlama, `classpath.txt` varsa `mvn` çağırmama, yoksa hazırlama, `Violation:` ayrıştırma → `ScopedFindings`) doğrulanır. | Tamamlandı (`R4`: `84a776c`) |
 | [`D11-saadettinBerber`](plans/D11-saadettinBerber.md) — CLI (`--format`, `--max-body`) ve Java uçtan uca testleri | `executor.rs` Java araçları + `run_format_pass`; `check-it-cli` `--format` (0 diff → atla, format hatası → `2`, format sonrası re-diff) ve `--max-body <N>` (`0` → `2`); `tests/java_integration.rs` temiz `0`, hata `1`, ortam `2`, gölgeleme, `--class`, `--strict` ve `git status` temizliğini doğrular. | Tamamlandı (`R4`: `84a776c`, okunurluk: `07ed13a`) |
+
+## Faz 3 — Yapılacak işler (`final`, `doctor` ve Linux Docker doğrulaması)
+
+| İş | Kabul koşulu | Durum |
+|---|---|---|
+| [`D12-saadettinBerber`](plans/D12-saadettinBerber.md) — Faz 3 ortak sözleşme ve hazırlık | `check-it-core` üretim kodunda sıfır değişiklik (ArchUnit tokenları güncellenir), `check-it-git` `resolve_base_branch`, `check-it-config` gömülü `rust-final`/`java-final`/Embedded-only `final` seçimi ve `check-it-adapters` (`AdapterContext::diff_base`, saf Rust `sha256.rs`, 5 sabit JAR'lı `tool_catalog.rs`, `pub mod` stub'ları) doğrulanır. | Bekliyor |
+| [`D13-saadettinBerber`](plans/D13-saadettinBerber.md) — `final` adaptörleri (`cargo-mutants`, `error-prone`, `pit`) | Taban test/derleme hatası → `2` + izole günlük; Error Prone `[ERROR]` → `1`; uyarılar/mutant/`NO_COVERAGE`/testsiz modül → `Severity::Warning`; saf Rust diff ve XML entity çözümlemesi + `std::env::join_paths` + `executor.rs` yönlendirmesi doğrulanır. | Bekliyor |
+| [`D14-saadettinBerber`](plans/D14-saadettinBerber.md) — `doctor` ve SHA-256 doğrulamalı otomatik JAR kurulumu | `verify_managed_jar`, `install_managed_jar` (`curl` + akışlı SHA-256 + RAII `.part` temizliği + atomik `rename`) ve `run_doctor` sahte `CommandRunner` testleriyle doğrulanır. | Bekliyor |
+| [`D15-saadettinBerber`](plans/D15-saadettinBerber.md) — CLI (`final`, `doctor`) ve uçtan uca testler | `check-it final [base-branch]` (`merge-base`, `ScopeMode::WholeFile`, 0 değişiklik → `0`) ve `check-it doctor [--install] [--all]` uçtan uca `tests/{final_integration,doctor_integration}.rs` ile doğrulanır. | Bekliyor |
+
+## Faz 3 — Çalışma sırası
+
+| Sıra | İş | Worktree | Ön koşul |
+|---|---|---|---|
+| 15 | `D12-saadettinBerber` | `feat/phase3-contracts` | Faz 2 tamamlandı (`661adf5`); Faz 3 planı onaylandı |
+| 16 | `D13-saadettinBerber` | `feat/final-adapters` | `D12-saadettinBerber` `main` üzerinde doğrulandı |
+| 16 | `D14-saadettinBerber` | `feat/doctor-installer` | `D12-saadettinBerber` `main` üzerinde doğrulandı |
+| 17 | `D15-saadettinBerber` | `feat/phase3-cli` | `D13-saadettinBerber` ve `D14-saadettinBerber` `main` dalına birleştirildi |
+| 18 | [`R5`](plans/sub-agent/R5.md) — Faz 3 refactor, dogfooding ve Linux Docker doğrulaması | `main` | `D15-saadettinBerber` `main` dalına birleştirildi |
+| 19 | Belgesiz okuma — Faz 3 test okunurluğu (`clean-code-test-readability`) | `main` | `R5` tamamlandı |
+
+## Faz 3 — Birleştirme kuralları
+
+- **Ortak taban:** Grup 16 (`D13-saadettinBerber`, `D14-saadettinBerber`) `D12-saadettinBerber` birleştirme commit'inden ayrılır.
+- **Dosya sahipliği:** `D13-saadettinBerber` yalnız `crates/check-it-adapters/src/{cargo_mutants,error_prone,pit,executor}.rs` ve `crates/check-it-adapters/tests/{cargo_mutants_adapter,error_prone_adapter,pit_adapter,custom_and_executor}.rs`; `D14-saadettinBerber` yalnız `crates/check-it-adapters/src/doctor.rs` ve `crates/check-it-adapters/tests/doctor.rs` dosyalarına yazar.
+- **Birleştirme sırası:** Önce `D13-saadettinBerber`, ardından `D14-saadettinBerber`; çatışma politikası `dur ve bildir`; alt ajan modeli **Helium**.
+- **Birleşik doğrulama:** Her birleştirme sonrası `cargo tree -p check-it-core --edges normal`, 4 `cargo ... --locked` kontrolü ve `rust-check --since <taban>`; `R5` adımında ek olarak `rustory-d7-trixie:linux` Docker doğrulaması koşulur.
 
 ## Faz 2 — Çalışma sırası
 
