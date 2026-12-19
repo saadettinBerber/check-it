@@ -393,3 +393,81 @@ fn respects_cargo_target_dir_and_falls_back_to_git_dir_for_logs() {
     let git_logs = list_log_files(&env.git_dir().join("check-it-warnings"));
     assert_eq!(git_logs.len(), 1);
 }
+
+#[test]
+fn config_conflict_and_invalid_since_write_only_to_stderr_and_exit_two() {
+    let env = TestEnv::new();
+    env.init_git_repo();
+    env.write_config_at(env.repo.join(".check-it.yaml"), "schema_version: 1\n");
+    env.write_config_at(env.repo.join(".check-it.json"), "{\"schema_version\":1}");
+    let conflict = env.command().args(["check"]).output().expect("conflict");
+    assert_eq!(conflict.status.code(), Some(2));
+    assert_eq!(stdout_str(&conflict), "");
+    assert!(!stderr_str(&conflict).trim().is_empty());
+
+    fs::remove_file(env.repo.join(".check-it.json")).expect("remove json");
+    let bad_args = ["check", "--since", "no-such-rev-xyz"];
+    let bad_rev = env.command().args(bad_args).output().expect("bad rev");
+    assert_eq!(bad_rev.status.code(), Some(2));
+    assert_eq!(stdout_str(&bad_rev), "");
+    assert!(stderr_str(&bad_rev).contains("no-such-rev-xyz"));
+}
+
+fn write_four_layer_configs(env: &TestEnv, marker: &Path) {
+    let global = format!(
+        "schema_version: 1\nsteps:\n  probe:\n    kind: custom\n    argv: [\"sh\", \"-c\", \"printf '%s' \\\"$LAYER_SRC\\\" > '{m}'\"]\n    requires: [\"sh\"]\n    env:\n      LAYER_SRC: global\nflows:\n  probe:\n    diff_scoped: false\n    serial: [\"probe\"]\n",
+        m = marker.display()
+    );
+    env.write_config_at(env.config_dir.join("config.yaml"), &global);
+    let project = "schema_version: 1\nsteps:\n  probe:\n    env:\n      LAYER_SRC: project\n";
+    env.write_config_at(env.repo.join(".check-it.yaml"), project);
+    let git_dir_cfg = "schema_version: 1\nsteps:\n  probe:\n    env:\n      LAYER_SRC: git-dir\n";
+    env.write_config_at(env.git_dir().join("check-it.yaml"), git_dir_cfg);
+    let local = "schema_version: 1\nsteps:\n  probe:\n    env:\n      LAYER_SRC: local\n";
+    env.write_config_at(env.repo.join(".check-it.local.yaml"), local);
+}
+
+#[test]
+fn four_layer_worktree_override_leaves_git_status_clean() {
+    let env = TestEnv::new();
+    env.init_git_repo();
+    let marker = env.temp_dir.join("layer-winner.txt");
+    write_four_layer_configs(&env, &marker);
+    write_text(
+        &env.git_dir().join("info/exclude"),
+        ".check-it.local.yaml\n",
+    );
+    env.git(&["add", ".check-it.yaml"]);
+    env.git(&["commit", "-m", "chore: add project config"]);
+
+    let output = env
+        .command()
+        .args(["run", "probe"])
+        .output()
+        .expect("probe");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_str(&output));
+    assert_eq!(fs::read_to_string(&marker).expect("read marker"), "local");
+    assert_eq!(env.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn warning_log_write_failure_writes_to_stderr_and_exits_two() {
+    let (env, fixture) = setup_warning_only_repo();
+    let blocker = write_text(&env.temp_dir.join("log-blocker"), "not a directory\n");
+
+    let output = env
+        .command()
+        .args(["check"])
+        .env("CARGO_TARGET_DIR", &blocker)
+        .env("STUB_CLIPPY_JSON_FILE", &fixture)
+        .output()
+        .expect("run with blocked log dir");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout_str(&output), "");
+    assert!(
+        stderr_str(&output)
+            .to_ascii_lowercase()
+            .contains("warning log")
+    );
+}

@@ -102,3 +102,25 @@ fn output_mode_from(strict: bool) -> OutputMode {
         OutputMode::Default
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use check_it_core::{OutputMode, ScopeMode};
+
+    use super::parse_args;
+
+    #[test]
+    fn defaults_bare_invocation_to_check_flow() {
+        let req = parse_args(["check-it"]).expect("bare invocation parses");
+        assert_eq!(req.flow_name, "check");
+        assert_eq!(req.scope_mode, ScopeMode::ChangedLines);
+        assert_eq!(req.since, "HEAD");
+        assert_eq!(req.output_mode, OutputMode::Default);
+    }
+
+    #[test]
+    fn rejects_unknown_flag_with_exit_code_two() {
+        let err = parse_args(["check-it", "--unknown"]).expect_err("unknown flag fails");
+        assert_eq!(err.exit_code(), 2);
+    }
+}

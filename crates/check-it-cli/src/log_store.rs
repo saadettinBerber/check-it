@@ -213,3 +213,14 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
         u32::try_from(day).unwrap_or(1),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_utc_timestamp;
+
+    #[test]
+    fn formats_unix_epoch_and_leap_day_in_utc() {
+        assert_eq!(format_utc_timestamp(0), "1970-01-01_00-00-00");
+        assert_eq!(format_utc_timestamp(1_709_251_199), "2024-02-29_23-59-59");
+    }
+}
