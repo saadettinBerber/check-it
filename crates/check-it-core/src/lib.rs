@@ -16,8 +16,8 @@ pub use finding::{
     apply_shadow_rules, collapse_format_findings, deduplicate_findings, filter_findings_by_scope,
 };
 pub use plan::{
-    ExecutionPlan, FlowGroup, FlowSpec, OutputMode, PlanGroup, PlanStep, RunOptions, ScopeMode,
-    build_plan,
+    ExecutionPlan, FlowGroup, FlowSpec, FormatMode, OutputMode, PlanGroup, PlanStep, RunOptions,
+    ScopeMode, build_plan,
 };
 pub use report::{
     ExitOutcome, FileGroup, LogCandidate, PrunePlan, Report, SEVEN_DAYS_SECS, ToolOutcome,

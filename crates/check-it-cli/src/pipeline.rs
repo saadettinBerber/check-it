@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use check_it_adapters::{AdapterContext, execute_plan};
 use check_it_config::{LayerPaths, RepoPaths, load_layers};
 use check_it_core::{
-    ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, OutputMode,
-    PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome, apply_shadow_rules,
-    build_plan, build_report, collapse_format_findings, deduplicate_findings,
+    ConfigLayer, DiffScope, EffectiveConfig, ExecutionPlan, ExitOutcome, Finding, FormatMode,
+    OutputMode, PlanStep, Report, RunOptions, ShadowRule, StepKind, ToolOutcome,
+    apply_shadow_rules, build_plan, build_report, collapse_format_findings, deduplicate_findings,
     filter_findings_by_scope, merge_layers,
 };
 use check_it_git::{GitInspector, GitRepoInfo};
@@ -64,11 +64,7 @@ fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
 }
 
 fn execute_prepared(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> Report {
-    let ctx = build_adapter_context(
-        &prepared.project_root,
-        prepared.repo.as_ref(),
-        &prepared.dirs,
-    );
+    let ctx = build_adapter_context(prepared, diff_scope);
     let run_input = RunInput {
         plan: &prepared.plan,
         ctx: &ctx,
@@ -137,6 +133,8 @@ fn build_execution_plan(
         flow_name: request.flow_name.clone(),
         scope_mode: request.scope_mode,
         output_mode,
+        format_mode: FormatMode::CheckOnly,
+        max_body: None,
     };
     build_plan(effective, &options).map_err(|err| err.to_string())
 }
@@ -165,17 +163,18 @@ fn resolve_diff_scope(
     Ok(Some(scope))
 }
 
-fn build_adapter_context(
-    workspace_root: &Path,
-    repo: Option<&GitRepoInfo>,
-    dirs: &PlatformDirs,
-) -> AdapterContext {
-    AdapterContext {
-        workspace_root: workspace_root.to_path_buf(),
-        target_dir: resolve_target_dir(workspace_root),
-        git_dir: repo.map(|info| info.git_dir.clone()),
-        temp_dir: dirs.temp_dir.clone(),
-    }
+fn build_adapter_context(prepared: &PreparedRun, diff_scope: Option<&DiffScope>) -> AdapterContext {
+    let mut ctx = AdapterContext::new(
+        prepared.project_root.clone(),
+        prepared.dirs.temp_dir.clone(),
+        prepared.dirs.data_dir.clone(),
+    );
+    ctx.target_dir = resolve_target_dir(&prepared.project_root);
+    ctx.git_dir = prepared.repo.as_ref().map(|info| info.git_dir.clone());
+    ctx.diff_scope = diff_scope.cloned();
+    ctx.format_mode = prepared.plan.format_mode;
+    ctx.max_body = prepared.plan.max_body;
+    ctx
 }
 
 fn resolve_target_dir(workspace_root: &Path) -> Option<PathBuf> {
@@ -220,6 +219,7 @@ fn collect_processed_outcomes(
             ToolOutcome::Findings(items) => {
                 findings.extend(filter_step_findings(step, items, diff_scope));
             }
+            ToolOutcome::ScopedFindings(items) => findings.extend(items.iter().cloned()),
             ToolOutcome::EnvironmentError { .. } => env_errors.push(outcome.clone()),
         }
     }
