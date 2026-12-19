@@ -1,0 +1,96 @@
+<?xml version="1.0"?>
+<!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN" "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<module name="Checker">
+  <module name="SuppressionFilter">
+    <property name="file" value="${java-check.suppressions}" default="java-check-suppressions.xml"/>
+    <property name="optional" value="true"/>
+  </module>
+  <module name="TreeWalker">
+    <module name="ParameterNumber">
+      <property name="max" value="3"/>
+      <property name="ignoreOverriddenMethods" value="true"/>
+      <property name="tokens" value="METHOD_DEF, CTOR_DEF"/>
+    </module>
+    <!-- Checkstyle cannot see a Lombok constructor, so this counts the fields Lombok turns into its parameters. -->
+    <module name="MatchXpath">
+      <property name="id" value="lombokConstructor"/>
+      <property name="query" value="//CLASS_DEF[MODIFIERS/ANNOTATION/IDENT[@text='RequiredArgsConstructor']][count(OBJBLOCK/VARIABLE_DEF[MODIFIERS/FINAL and not(MODIFIERS/LITERAL_STATIC) and not(ASSIGN)]) &gt; 3] | //CLASS_DEF[MODIFIERS/ANNOTATION/IDENT[@text='AllArgsConstructor']][count(OBJBLOCK/VARIABLE_DEF[not(MODIFIERS/LITERAL_STATIC) and not(MODIFIERS/FINAL and ASSIGN)]) &gt; 3]"/>
+      <message key="matchxpath.match" value="Lombok constructor takes more than 3 parameters; group them into one concept or split the class."/>
+    </module>
+    <!-- Clean Code G29: an if-else or ternary on a negation can always swap its branches. Guard clauses and else-if chains are left alone. -->
+    <module name="MatchXpath">
+      <property name="id" value="negativeCondition"/>
+      <property name="query" value="//LITERAL_IF[EXPR/*[1][self::LNOT or self::NOT_EQUAL]][LITERAL_ELSE[not(LITERAL_IF)]] | //QUESTION[*[1][self::LNOT or self::NOT_EQUAL]]"/>
+      <message key="matchxpath.match" value="Negative condition with an else; swap the branches and state it positively."/>
+    </module>
+    <!-- Clean Code G29: shouldCompact() reads better than !shouldNotCompact(). Flags negative boolean method names and ! on a negative name. -->
+    <module name="MatchXpath">
+      <property name="id" value="negativeName"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[TYPE/LITERAL_BOOLEAN][matches(IDENT/@text, '^(isNot|hasNo|shouldNot|doesNot|cannot|canNot|not|no|non)[A-Z]')] | //LNOT[(METHOD_CALL/DOT/IDENT[last()] | METHOD_CALL/IDENT | IDENT)[matches(@text, '^(isNot|hasNo|shouldNot|doesNot|cannot|canNot|not|no|non)[A-Z]')]]"/>
+      <message key="matchxpath.match" value="Negative boolean name; name it positively (shouldCompact, not shouldNotCompact)."/>
+    </module>
+    <!-- Clean Code ch. 3, prefer exceptions to error codes: a command that catches and returns true/false hides the failure. A question (isNumber) catching a parse failure is left alone. -->
+    <module name="MatchXpath">
+      <property name="id" value="errorAsFalse"/>
+      <property name="query" value="//METHOD_DEF[TYPE/LITERAL_BOOLEAN][not(matches(IDENT/@text, '^(is|has|can|should)[A-Z]'))][.//LITERAL_CATCH//LITERAL_RETURN]"/>
+      <message key="matchxpath.match" value="Command reports failure as a boolean; make it void and let the exception propagate."/>
+    </module>
+    <!-- Clean Code ch. 3, command query separation: a method named as a question must not change state. Flags calls to common command verbs, log writes and this.field assignments. -->
+    <module name="MatchXpath">
+      <property name="id" value="queryDoesWork"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[TYPE/LITERAL_BOOLEAN][matches(IDENT/@text, '^(is|has|can|should)[A-Z]')][.//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[matches(@text, '^(put|remove|request|add|clear|set|send|publish|save|delete|info|warn|error)([A-Z]|$)')]] or .//ASSIGN[DOT/LITERAL_THIS]]"/>
+      <message key="matchxpath.match" value="Question-named method changes state or logs; split the query from the command."/>
+    </module>
+    <!-- A boolean that is always true or always false tells the caller nothing. Overrides are left alone: a subtype may answer with a constant. -->
+    <module name="MatchXpath">
+      <property name="id" value="alwaysSameAnswer"/>
+      <property name="severity" value="warning"/>
+      <property name="query" value="//METHOD_DEF[TYPE/LITERAL_BOOLEAN][not(MODIFIERS/ANNOTATION/IDENT[@text='Override'])][SLIST//LITERAL_RETURN][not(SLIST//LITERAL_RETURN[not(EXPR/LITERAL_TRUE)]) or not(SLIST//LITERAL_RETURN[not(EXPR/LITERAL_FALSE)])]"/>
+      <message key="matchxpath.match" value="Boolean method always returns the same value; the answer carries no information, make it void."/>
+    </module>
+    <module name="RecordComponentNumber">
+      <property name="severity" value="warning"/>
+      <property name="max" value="3"/>
+      <message key="too.many.components" value="Record has more than 3 components; check it names one concept."/>
+    </module>
+    <!-- Checkstyle counts the brace lines too: max is the body limit plus 2. -->
+    <module name="MethodLength">
+      <property name="id" value="methodLengthWarning"/>
+      <property name="severity" value="warning"/>
+      <property name="max" value="6"/>
+      <property name="countEmpty" value="false"/>
+      <property name="tokens" value="METHOD_DEF, CTOR_DEF, COMPACT_CTOR_DEF"/>
+      <message key="maxLen.method" value="Method {2} has more than 4 body lines; consider splitting it."/>
+    </module>
+    <module name="MethodLength">
+      <property name="id" value="methodLengthError"/>
+      <property name="max" value="22"/>
+      <property name="countEmpty" value="false"/>
+      <property name="tokens" value="METHOD_DEF, CTOR_DEF, COMPACT_CTOR_DEF"/>
+      <message key="maxLen.method" value="Method {2} has more than 20 body lines; it must be split."/>
+    </module>
+    <!-- Counts statements, not lines: brace lines, blank lines and squeezing do not change it. The max-body option of java-check sets its max. A lambda counts on its own. -->
+    <module name="ExecutableStatementCount">
+      <property name="id" value="statementCountError"/>
+      <property name="max" value="20"/>
+      <property name="tokens" value="METHOD_DEF, CTOR_DEF, COMPACT_CTOR_DEF, LAMBDA"/>
+      <message key="executableStatementCount" value="Body has more than 20 statements ({0}); it must be split."/>
+    </module>
+    <!-- One layout, so a length limit cannot be met by squeezing a block onto one line. -->
+    <module name="OneStatementPerLine"/>
+    <module name="LeftCurly"/>
+    <module name="RightCurly"/>
+    <module name="NeedBraces"/>
+    <!-- NCSS counts statements, not lines, and skips imports and package. Method length is above; the huge limits switch the method and file checks off. -->
+    <module name="JavaNCSS">
+      <property name="id" value="classSize"/>
+      <property name="severity" value="warning"/>
+      <property name="classMaximum" value="100"/>
+      <property name="methodMaximum" value="100000"/>
+      <property name="fileMaximum" value="100000"/>
+      <message key="ncss.class" value="Class has more than 100 statements (NCSS {0}); check it has one responsibility."/>
+    </module>
+  </module>
+</module>
