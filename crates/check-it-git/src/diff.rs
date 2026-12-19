@@ -25,11 +25,14 @@ pub fn parse_unified_diff_hunks(diff: &str) -> Result<BTreeMap<String, Vec<LineR
     let mut target = DiffTarget::None;
 
     for raw_line in diff.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        process_diff_line(line, &mut target, &mut ranges_by_file)?;
+        process_diff_line(strip_cr(raw_line), &mut target, &mut ranges_by_file)?;
     }
 
     Ok(ranges_by_file)
+}
+
+pub(crate) fn strip_cr(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 fn process_diff_line(
@@ -115,24 +118,24 @@ fn parse_start_and_count(spec: &str) -> Result<(usize, usize), GitError> {
 
 fn parse_number(raw: &str) -> Result<usize, GitError> {
     raw.parse::<usize>()
-        .map_err(|_| invalid_diff(&format!("invalid hunk number '{raw}'")))
+        .map_err(|_| invalid_diff(format!("invalid hunk number '{raw}'")))
 }
 
 fn build_line_range(start: usize, count: usize) -> Result<LineRange, GitError> {
-    if count == 0 {
-        let low = start.max(1);
-        let high = start.saturating_add(1).max(1);
-        return LineRange::new(low, high).map_err(|err| invalid_diff(&err.to_string()));
-    }
-    let end = start
-        .checked_add(count - 1)
-        .ok_or_else(|| invalid_diff("hunk line range overflow"))?;
-    LineRange::new(start, end).map_err(|err| invalid_diff(&err.to_string()))
+    let (low, high) = if count == 0 {
+        (start.max(1), start.saturating_add(1).max(1))
+    } else {
+        let end = start
+            .checked_add(count - 1)
+            .ok_or_else(|| invalid_diff("hunk line range overflow"))?;
+        (start, end)
+    };
+    LineRange::new(low, high).map_err(|err| invalid_diff(err.to_string()))
 }
 
-fn invalid_diff(message: &str) -> GitError {
+fn invalid_diff(message: impl Into<String>) -> GitError {
     GitError::InvalidDiff {
-        message: message.to_owned(),
+        message: message.into(),
     }
 }
 

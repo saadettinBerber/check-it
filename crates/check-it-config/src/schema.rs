@@ -1,14 +1,13 @@
 use std::collections::BTreeMap;
 
 use check_it_core::{
-    ConfigLayer, DefaultsLayer, EnvPatch, FlowGroup, FlowSpec, LayerOrigin, ShadowRule, StepKind,
-    StepLayer,
+    ConfigLayer, DefaultsLayer, EnvPatch, FlowSpec, LayerOrigin, ShadowRule, StepKind, StepLayer,
 };
 use check_it_platform::TargetOs;
 use serde::Deserialize;
 
 use crate::error::ConfigError;
-use crate::validate::validate_raw_layer;
+use crate::validate::{validate_and_convert_flow, validate_schema_and_steps};
 
 /// Supported configuration schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -49,7 +48,7 @@ pub fn parse_layer_str(
     context: LayerContext,
 ) -> Result<ConfigLayer, ConfigError> {
     let raw = deserialize_raw_layer(content, format, context.origin)?;
-    validate_raw_layer(&raw)?;
+    validate_schema_and_steps(&raw)?;
     convert_raw_layer(raw, context)
 }
 
@@ -139,18 +138,15 @@ fn deserialize_raw_layer(
     format: ConfigFormat,
     origin: LayerOrigin,
 ) -> Result<RawLayer, ConfigError> {
-    match format {
-        ConfigFormat::Yaml => serde_yaml_ng::from_str(content).map_err(|err| ConfigError::Parse {
-            format: format.as_str(),
-            origin,
-            message: err.to_string(),
-        }),
-        ConfigFormat::Json => serde_json::from_str(content).map_err(|err| ConfigError::Parse {
-            format: format.as_str(),
-            origin,
-            message: err.to_string(),
-        }),
-    }
+    let result = match format {
+        ConfigFormat::Yaml => serde_yaml_ng::from_str(content).map_err(|err| err.to_string()),
+        ConfigFormat::Json => serde_json::from_str(content).map_err(|err| err.to_string()),
+    };
+    result.map_err(|message| ConfigError::Parse {
+        format: format.as_str(),
+        origin,
+        message,
+    })
 }
 
 fn convert_raw_layer(raw: RawLayer, context: LayerContext) -> Result<ConfigLayer, ConfigError> {
@@ -211,25 +207,22 @@ fn command_kind(argv: Option<Vec<String>>, shell: Option<String>) -> Option<Step
 }
 
 fn apply_os_override(step: &mut StepLayer, os_override: RawOsOverride) {
-    if let Some(enabled) = os_override.enabled {
-        step.enabled = Some(enabled);
-    }
-    if let Some(kind) = command_kind(os_override.argv, os_override.shell) {
-        step.kind = Some(kind);
-    }
-    if let Some(args) = os_override.args {
-        step.args = Some(args);
-    }
-    if let Some(requires) = os_override.requires {
-        step.requires = Some(requires);
-    }
-    if let Some(working_dir) = os_override.working_dir {
-        step.working_dir = Some(working_dir);
-    }
-    if let Some(timeout_secs) = os_override.timeout_secs {
-        step.timeout_secs = Some(timeout_secs);
-    }
+    replace_if_some(&mut step.enabled, os_override.enabled);
+    replace_if_some(
+        &mut step.kind,
+        command_kind(os_override.argv, os_override.shell),
+    );
+    replace_if_some(&mut step.args, os_override.args);
+    replace_if_some(&mut step.requires, os_override.requires);
+    replace_if_some(&mut step.working_dir, os_override.working_dir);
+    replace_if_some(&mut step.timeout_secs, os_override.timeout_secs);
     step.env.extend(convert_env_patches(os_override.env));
+}
+
+fn replace_if_some<T>(target: &mut Option<T>, replacement: Option<T>) {
+    if replacement.is_some() {
+        *target = replacement;
+    }
 }
 
 fn convert_env_patches(raw: BTreeMap<String, Option<String>>) -> BTreeMap<String, EnvPatch> {
@@ -246,42 +239,9 @@ fn convert_flows(
 ) -> Result<BTreeMap<String, FlowSpec>, ConfigError> {
     raw_flows
         .into_iter()
-        .map(|(name, raw)| Ok((name.clone(), convert_flow(&name, raw)?)))
-        .collect()
-}
-
-fn convert_flow(flow_name: &str, raw: RawFlow) -> Result<FlowSpec, ConfigError> {
-    let groups = match (raw.groups, raw.parallel, raw.serial) {
-        (Some(items), None, None) => convert_flow_groups(flow_name, items)?,
-        (None, Some(steps), None) => vec![FlowGroup::Parallel(steps)],
-        (None, None, Some(steps)) => vec![FlowGroup::Serial(steps)],
-        _ => {
-            return Err(ConfigError::InvalidFlow {
-                flow_name: flow_name.to_owned(),
-                reason: "specify exactly one of 'parallel', 'serial', or 'groups'".to_owned(),
-            });
-        }
-    };
-    Ok(FlowSpec {
-        groups,
-        diff_scoped: raw.diff_scoped.unwrap_or(true),
-    })
-}
-
-fn convert_flow_groups(
-    flow_name: &str,
-    items: Vec<RawFlowGroup>,
-) -> Result<Vec<FlowGroup>, ConfigError> {
-    items
-        .into_iter()
-        .map(|group| match (group.parallel, group.serial) {
-            (Some(steps), None) => Ok(FlowGroup::Parallel(steps)),
-            (None, Some(steps)) => Ok(FlowGroup::Serial(steps)),
-            _ => Err(ConfigError::InvalidFlow {
-                flow_name: flow_name.to_owned(),
-                reason: "each flow group must specify exactly one of 'parallel' or 'serial'"
-                    .to_owned(),
-            }),
+        .map(|(name, raw)| {
+            let flow = validate_and_convert_flow(&name, raw)?;
+            Ok((name, flow))
         })
         .collect()
 }

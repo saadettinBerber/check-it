@@ -9,16 +9,16 @@ use check_it_platform::{
 };
 use tempfile::TempDir;
 
-struct IsolatedGitRunner {
-    inner: SystemCommandRunner,
-}
+static ISOLATED_RUNNER: IsolatedGitRunner = IsolatedGitRunner;
+
+struct IsolatedGitRunner;
 
 impl CommandRunner for IsolatedGitRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, PlatformError> {
         let mut isolated = spec.clone();
         apply_isolation_env(&mut isolated);
         prepend_isolation_flags(&mut isolated);
-        self.inner.run(&isolated)
+        SystemCommandRunner.run(&isolated)
     }
 }
 
@@ -47,15 +47,13 @@ fn prepend_isolation_flags(spec: &mut CommandSpec) {
     spec.args = args;
 }
 
-fn isolated_runner() -> IsolatedGitRunner {
-    IsolatedGitRunner {
-        inner: SystemCommandRunner,
-    }
+fn inspector() -> GitInspector<'static> {
+    GitInspector::new(&ISOLATED_RUNNER)
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
     let spec = CommandSpec::new("git").current_dir(dir).args(args);
-    let output = isolated_runner().run(&spec).expect("git command runs");
+    let output = ISOLATED_RUNNER.run(&spec).expect("git command runs");
     assert_eq!(
         output.exit_code, 0,
         "git {:?} failed: {}",
@@ -90,10 +88,14 @@ fn canonical(path: &Path) -> PathBuf {
     canonicalize_or_lexical(path)
 }
 
+fn commit_file(root: &Path, rel: &str, content: &str) -> String {
+    write_file(root, rel, content);
+    commit_all(root, &format!("commit {rel}"))
+}
+
 fn init_committed_repo(dir: &Path, rel: &str, content: &str) -> String {
     init_repo(dir);
-    write_file(dir, rel, content);
-    commit_all(dir, "initial")
+    commit_file(dir, rel, content)
 }
 
 #[test]
@@ -102,13 +104,10 @@ fn collects_tracked_and_untracked_files_relative_to_worktree_root() {
     init_committed_repo(temp.path(), "src/lib.rs", "fn a() {}\nfn b() {}\n");
     write_file(temp.path(), "src/lib.rs", "fn a() {}\nfn b_mod() {}\n");
     write_file(temp.path(), "src/new.rs", "pub fn added() {}\n");
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
+    let git = inspector();
 
-    let info = inspector.repo_info(&temp.path().join("src")).expect("info");
-    let scope = inspector
-        .diff_scope(&info.worktree_root, "HEAD")
-        .expect("scope");
+    let info = git.repo_info(&temp.path().join("src")).expect("info");
+    let scope = git.diff_scope(&info.worktree_root, "HEAD").expect("scope");
 
     assert_eq!(info.worktree_root, canonical(temp.path()));
     assert_eq!(scope.file_count(), 2);
@@ -127,11 +126,10 @@ fn resolves_distinct_git_dir_for_linked_worktree() {
     init_committed_repo(&main_repo, "README.md", "hello\n");
     let wt_arg = linked_wt.to_string_lossy().into_owned();
     run_git(&main_repo, &["worktree", "add", "-b", "feature", &wt_arg]);
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
+    let git = inspector();
 
-    let main_info = inspector.repo_info(&main_repo).expect("main info");
-    let linked_info = inspector.repo_info(&linked_wt).expect("linked info");
+    let main_info = git.repo_info(&main_repo).expect("main info");
+    let linked_info = git.repo_info(&linked_wt).expect("linked info");
 
     assert_eq!(main_info.worktree_root, canonical(&main_repo));
     assert_eq!(linked_info.worktree_root, canonical(&linked_wt));
@@ -144,18 +142,13 @@ fn resolves_distinct_git_dir_for_linked_worktree() {
 fn computes_merge_base_between_branch_and_head() {
     let temp = TempDir::new().expect("tempdir");
     init_repo(temp.path());
-    write_file(temp.path(), "a.txt", "base\n");
-    let base_sha = commit_all(temp.path(), "base");
+    let base_sha = commit_file(temp.path(), "a.txt", "base\n");
     run_git(temp.path(), &["checkout", "-b", "topic"]);
-    write_file(temp.path(), "topic.txt", "topic\n");
-    commit_all(temp.path(), "topic commit");
+    commit_file(temp.path(), "topic.txt", "topic\n");
     run_git(temp.path(), &["checkout", "main"]);
-    write_file(temp.path(), "main.txt", "main\n");
-    commit_all(temp.path(), "main commit");
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
+    commit_file(temp.path(), "main.txt", "main\n");
 
-    let merge_base = inspector
+    let merge_base = inspector()
         .merge_base(temp.path(), "topic")
         .expect("merge base");
 
@@ -168,10 +161,8 @@ fn empty_repo_before_first_commit_treats_untracked_files_as_new() {
     init_repo(temp.path());
     write_file(temp.path(), "src/main.rs", "fn main() {}\n");
     write_file(temp.path(), "notes/todo.txt", "item\n");
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
 
-    let scope = inspector
+    let scope = inspector()
         .diff_scope(temp.path(), "HEAD")
         .expect("unborn repo scope");
 
@@ -184,10 +175,8 @@ fn empty_repo_before_first_commit_treats_untracked_files_as_new() {
 fn invalid_since_commit_returns_typed_error() {
     let temp = TempDir::new().expect("tempdir");
     init_committed_repo(temp.path(), "src/lib.rs", "fn a() {}\n");
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
 
-    let err = inspector
+    let err = inspector()
         .diff_scope(temp.path(), "nonexistent-rev-abc123")
         .expect_err("invalid revision should fail");
 
@@ -200,10 +189,8 @@ fn invalid_since_commit_returns_typed_error() {
 #[test]
 fn outside_git_repo_returns_not_a_repository_error() {
     let temp = TempDir::new().expect("tempdir");
-    let runner = isolated_runner();
-    let inspector = GitInspector::new(&runner);
 
-    let err = inspector
+    let err = inspector()
         .repo_info(temp.path())
         .expect_err("directory outside git repo should fail");
 

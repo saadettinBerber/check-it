@@ -8,7 +8,7 @@ use check_it_platform::{
     normalize_relative_path,
 };
 
-use crate::diff::parse_unified_diff_hunks;
+use crate::diff::{parse_unified_diff_hunks, strip_cr};
 use crate::error::GitError;
 
 static SYSTEM_RUNNER: SystemCommandRunner = SystemCommandRunner;
@@ -49,22 +49,26 @@ impl<'a> GitInspector<'a> {
 
     /// Builds a `DiffScope` for tracked changes since `since` plus untracked files.
     pub fn diff_scope(&self, root: &Path, since: &str) -> Result<DiffScope, GitError> {
-        let mut scope = if self.has_commit(root, since)? {
+        let mut scope = self.tracked_scope_since(root, since)?;
+        let untracked_out = self.run_git(root, &["ls-files", "--others", "--exclude-standard"])?;
+        append_untracked_files(&mut scope, &untracked_out)?;
+        Ok(scope)
+    }
+
+    fn tracked_scope_since(&self, root: &Path, since: &str) -> Result<DiffScope, GitError> {
+        if self.has_commit(root, since)? {
             let diff_out = self.run_git(
                 root,
                 &["diff", "-U0", "--relative", "--diff-filter=d", since, "--"],
             )?;
-            build_tracked_scope(&diff_out)?
-        } else if since == "HEAD" {
-            DiffScope::new()
-        } else {
-            return Err(GitError::InvalidRevision {
-                rev: since.to_owned(),
-            });
-        };
-        let untracked_out = self.run_git(root, &["ls-files", "--others", "--exclude-standard"])?;
-        append_untracked_files(&mut scope, &untracked_out)?;
-        Ok(scope)
+            return build_tracked_scope(&diff_out);
+        }
+        if since == "HEAD" {
+            return Ok(DiffScope::new());
+        }
+        Err(GitError::InvalidRevision {
+            rev: since.to_owned(),
+        })
     }
 
     fn has_commit(&self, root: &Path, rev: &str) -> Result<bool, GitError> {
@@ -137,7 +141,7 @@ fn build_tracked_scope(diff: &str) -> Result<DiffScope, GitError> {
 
 fn append_untracked_files(scope: &mut DiffScope, listing: &str) -> Result<(), GitError> {
     for raw_line in listing.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = strip_cr(raw_line);
         if line.is_empty() {
             continue;
         }
