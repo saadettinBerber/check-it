@@ -8,6 +8,7 @@ use check_it_platform::TargetOs;
 use serde::Deserialize;
 
 use crate::error::ConfigError;
+use crate::validate::validate_raw_layer;
 
 /// Supported configuration schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -48,7 +49,7 @@ pub fn parse_layer_str(
     context: LayerContext,
 ) -> Result<ConfigLayer, ConfigError> {
     let raw = deserialize_raw_layer(content, format, context.origin)?;
-    check_schema_version(raw.schema_version)?;
+    validate_raw_layer(&raw)?;
     convert_raw_layer(raw, context)
 }
 
@@ -150,16 +151,6 @@ fn deserialize_raw_layer(
             message: err.to_string(),
         }),
     }
-}
-
-fn check_schema_version(found: u32) -> Result<(), ConfigError> {
-    if found != SCHEMA_VERSION {
-        return Err(ConfigError::UnsupportedSchemaVersion {
-            found,
-            expected: SCHEMA_VERSION,
-        });
-    }
-    Ok(())
 }
 
 fn convert_raw_layer(raw: RawLayer, context: LayerContext) -> Result<ConfigLayer, ConfigError> {

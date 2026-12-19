@@ -4,13 +4,27 @@ use check_it_core::LayerOrigin;
 
 use crate::error::ConfigError;
 
+const SUPPORTED_EXTENSIONS: [&str; 3] = ["yaml", "yml", "json"];
+
 /// Resolves at most one configuration file for `stem` (`yaml`, `yml`, or `json`) in `dir`.
 pub fn resolve_layer_file(
-    _dir: &Path,
-    _stem: &str,
-    _layer: LayerOrigin,
+    dir: &Path,
+    stem: &str,
+    layer: LayerOrigin,
 ) -> Result<Option<PathBuf>, ConfigError> {
-    Ok(None)
+    let mut matches: Vec<PathBuf> = SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|ext| dir.join(format!("{stem}.{ext}")))
+        .filter(|path| path.is_file())
+        .collect();
+    if matches.len() > 1 {
+        matches.sort();
+        return Err(ConfigError::ConflictingLayerFiles {
+            layer,
+            files: matches,
+        });
+    }
+    Ok(matches.pop())
 }
 
 #[cfg(test)]
