@@ -80,31 +80,44 @@ fn write_classpath_file(root: &Path) {
     fs::write(target.join("classpath.txt"), b"/jars/a.jar").expect("write cp");
 }
 
-#[test]
-fn skips_lod_when_not_maven_or_no_changed_main_methods() {
-    let tmp = TempDir::new().expect("tempdir");
+fn setup_plain_ctx(tmp: &TempDir) -> (PathBuf, AdapterContext) {
     let root = tmp.path().join("plain");
     fs::create_dir_all(&root).expect("create plain");
     let jar = tmp.path().join("checkstyle.jar");
     fs::write(&jar, b"jar").expect("write jar");
-    let mut non_maven = AdapterContext::new(root, tmp.path().join("t"), tmp.path().join("d"));
-    non_maven.diff_scope = Some(scope_with(MAIN_FILE, FileDiff::WholeFile));
+    let mut ctx = AdapterContext::new(root, tmp.path().join("t"), tmp.path().join("d"));
+    ctx.diff_scope = Some(scope_with(MAIN_FILE, FileDiff::WholeFile));
+    (jar, ctx)
+}
+
+fn call_programs(runner: &RecordingRunner) -> Vec<String> {
+    runner
+        .calls()
+        .into_iter()
+        .map(|c| c.program.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn skips_lod_when_not_maven_or_no_changed_main_methods() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (jar, non_maven) = setup_plain_ctx(&tmp);
     let runner = RecordingRunner::returning(command_output(0, RECORD_HEADER_AST, ""));
     let step = lod_step(&jar, ScopeMode::WholeFile);
-    assert_eq!(
-        unwrap_scoped(run_law_of_demeter(&step, &non_maven, &runner)),
-        vec![]
-    );
 
+    let non_maven_out = run_law_of_demeter(&step, &non_maven, &runner);
     let line = LineRange::new(3, 3).expect("valid");
     let (jar, maven_ctx) =
         setup_maven_ctx(&tmp, scope_with(MAIN_FILE, FileDiff::Tracked(vec![line])));
-    let header_step = lod_step(&jar, ScopeMode::ChangedLines);
-    assert_eq!(
-        unwrap_scoped(run_law_of_demeter(&header_step, &maven_ctx, &runner)),
-        vec![]
+    let header_out = run_law_of_demeter(
+        &lod_step(&jar, ScopeMode::ChangedLines),
+        &maven_ctx,
+        &runner,
     );
-    assert!(runner.calls().iter().all(|c| c.program != "law-of-demeter"));
+
+    assert_eq!(unwrap_scoped(non_maven_out), Vec::new());
+    assert_eq!(unwrap_scoped(header_out), Vec::new());
+    assert!(!call_programs(&runner).contains(&"law-of-demeter".to_owned()));
 }
 
 #[test]
@@ -141,19 +154,14 @@ fn prepares_classpath_once_when_missing_and_parses_violations() {
     let line = LineRange::new(6, 6).expect("valid");
     let (jar, ctx) = setup_maven_ctx(&tmp, scope_with(MAIN_FILE, FileDiff::Tracked(vec![line])));
     let runner = mvn_and_lod_runner();
+    let step = lod_step(&jar, ScopeMode::ChangedLines);
 
-    let findings = unwrap_scoped(run_law_of_demeter(
-        &lod_step(&jar, ScopeMode::ChangedLines),
-        &ctx,
-        &runner,
-    ));
+    let findings = unwrap_scoped(run_law_of_demeter(&step, &ctx, &runner));
 
-    let programs: Vec<String> = runner
-        .calls()
-        .into_iter()
-        .map(|c| c.program.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(programs, vec!["java", "mvn", "law-of-demeter"]);
+    assert_eq!(
+        call_programs(&runner),
+        vec!["java", "mvn", "law-of-demeter"]
+    );
     assert_eq!(findings.len(), 1);
     let f = &findings[0];
     assert_eq!(
@@ -172,26 +180,16 @@ fn returns_environment_error_when_lod_or_mvn_fails() {
     let step = lod_step(&jar, ScopeMode::WholeFile);
 
     let mvn_fail = RecordingRunner::returning(command_output(1, "", "build failed"));
-    assert_env_error(
-        run_law_of_demeter(&step, &ctx, &mvn_fail),
-        "law-of-demeter",
-        "build failed",
-    );
-
+    let mvn_out = run_law_of_demeter(&step, &ctx, &mvn_fail);
     write_classpath_file(&ctx.workspace_root);
     let lod_exit = RecordingRunner::returning(command_output(2, "", "bad classpath"));
-    assert_env_error(
-        run_law_of_demeter(&step, &ctx, &lod_exit),
-        "law-of-demeter",
-        "bad classpath",
-    );
-
-    let lod_missing = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
+    let lod_out = run_law_of_demeter(&step, &ctx, &lod_exit);
+    let missing = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
         program: "law-of-demeter".to_owned(),
     });
-    assert_env_error(
-        run_law_of_demeter(&step, &ctx, &lod_missing),
-        "law-of-demeter",
-        "law-of-demeter",
-    );
+    let missing_out = run_law_of_demeter(&step, &ctx, &missing);
+
+    assert_env_error(mvn_out, "law-of-demeter", "build failed");
+    assert_env_error(lod_out, "law-of-demeter", "bad classpath");
+    assert_env_error(missing_out, "law-of-demeter", "law-of-demeter");
 }
