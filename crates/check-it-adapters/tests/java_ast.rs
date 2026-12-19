@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use check_it_adapters::java_ast::{
-    changed_method_ranges, class_name_from_path, is_java_source, is_java_test_source, lod_targets,
-    parse_checkstyle_ast, run_checkstyle_ast, MethodRange,
+    MethodRange, changed_method_ranges, class_name_from_path, is_java_source, is_java_test_source,
+    lod_targets, parse_checkstyle_ast, run_checkstyle_ast,
 };
 use check_it_core::{FileDiff, LineRange, ScopeMode};
 use check_it_platform::PlatformError;
-use common::{command_output, RecordingRunner};
+use common::{RecordingRunner, command_output};
 
 const NESTED_AST: &str = "\
 COMPILATION_UNIT -> COMPILATION_UNIT [1:0]
@@ -41,6 +41,42 @@ COMPILATION_UNIT -> COMPILATION_UNIT [1:0]
 |                       `--RCURLY -> } [22:8]
 ";
 
+fn expected_nested_ranges() -> Vec<MethodRange> {
+    vec![
+        method_range("com.acme.Outer", "<init>", (4, 6, 3)),
+        method_range("com.acme.Outer", "compute", (8, 12, 3)),
+        header_range("com.acme.Outer$Pair", 14, 15),
+        method_range("com.acme.Outer$Pair", "<init>", (16, 18, 14)),
+        method_range("com.acme.Outer$Pair", "sum", (20, 22, 14)),
+    ]
+}
+
+fn method_range(class_name: &str, method_name: &str, lines: (usize, usize, usize)) -> MethodRange {
+    MethodRange {
+        class_name: class_name.to_owned(),
+        method_name: method_name.to_owned(),
+        start: lines.0,
+        end: lines.1,
+        type_line: lines.2,
+        is_record_header: false,
+    }
+}
+
+fn header_range(class_name: &str, type_line: usize, end: usize) -> MethodRange {
+    MethodRange {
+        class_name: class_name.to_owned(),
+        method_name: String::new(),
+        start: type_line,
+        end,
+        type_line,
+        is_record_header: true,
+    }
+}
+
+fn line_at(line: usize) -> LineRange {
+    LineRange::new(line, line).expect("valid line range")
+}
+
 #[test]
 fn parses_nested_methods_ctors_and_record_headers_from_checkstyle_ast() {
     let file_path = "module/src/main/java/com/acme/Outer.java";
@@ -53,86 +89,38 @@ fn parses_nested_methods_ctors_and_record_headers_from_checkstyle_ast() {
     assert!(is_java_test_source("src/test/java/com/acme/OuterTest.java"));
     assert!(!is_java_source("src/main/java/com/acme/package-info.java"));
     assert!(!is_java_source("src/main/java/module-info.java"));
-    assert_eq!(
-        ranges,
-        vec![
-            MethodRange {
-                class_name: "com.acme.Outer".to_owned(),
-                method_name: "<init>".to_owned(),
-                start: 4,
-                end: 6,
-                type_line: 3,
-                is_record_header: false,
-            },
-            MethodRange {
-                class_name: "com.acme.Outer".to_owned(),
-                method_name: "compute".to_owned(),
-                start: 8,
-                end: 12,
-                type_line: 3,
-                is_record_header: false,
-            },
-            MethodRange {
-                class_name: "com.acme.Outer$Pair".to_owned(),
-                method_name: String::new(),
-                start: 14,
-                end: 15,
-                type_line: 14,
-                is_record_header: true,
-            },
-            MethodRange {
-                class_name: "com.acme.Outer$Pair".to_owned(),
-                method_name: "<init>".to_owned(),
-                start: 16,
-                end: 18,
-                type_line: 14,
-                is_record_header: false,
-            },
-            MethodRange {
-                class_name: "com.acme.Outer$Pair".to_owned(),
-                method_name: "sum".to_owned(),
-                start: 20,
-                end: 22,
-                type_line: 14,
-                is_record_header: false,
-            },
-        ]
-    );
+    assert_eq!(ranges, expected_nested_ranges());
+}
+
+fn map_with_duplicate_sum(
+    file_path: &str,
+    base: &[MethodRange],
+) -> BTreeMap<String, Vec<MethodRange>> {
+    let mut with_dup = base.to_vec();
+    with_dup.push(method_range("com.acme.Outer$Pair", "sum", (24, 26, 14)));
+    BTreeMap::from([(file_path.to_owned(), with_dup)])
+}
+
+fn method_names(ranges: &[MethodRange]) -> Vec<&str> {
+    ranges.iter().map(|r| r.method_name.as_str()).collect()
 }
 
 #[test]
 fn maps_diff_lines_to_changed_methods_and_lod_targets() {
     let file_path = "src/main/java/com/acme/Outer.java";
     let all_ranges = parse_checkstyle_ast(file_path, NESTED_AST);
-    let diff = FileDiff::Tracked(vec![
-        LineRange::new(9, 9).expect("valid"),
-        LineRange::new(15, 15).expect("valid"),
-        LineRange::new(21, 21).expect("valid"),
-    ]);
+    let diff = FileDiff::Tracked(vec![line_at(9), line_at(15), line_at(21)]);
 
     let changed = changed_method_ranges(&all_ranges, &diff);
-    let dup = MethodRange {
-        class_name: "com.acme.Outer$Pair".to_owned(),
-        method_name: "sum".to_owned(),
-        start: 24,
-        end: 26,
-        type_line: 14,
-        is_record_header: false,
-    };
-    let mut with_dup = changed.clone();
-    with_dup.push(dup);
-    let by_file = BTreeMap::from([(file_path.to_owned(), with_dup)]);
+    let by_file = map_with_duplicate_sum(file_path, &changed);
 
-    let names: Vec<&str> = changed.iter().map(|r| r.method_name.as_str()).collect();
-    assert_eq!(names, vec!["compute", "", "sum"]);
+    assert_eq!(method_names(&changed), vec!["compute", "", "sum"]);
     assert_eq!(
         lod_targets(&by_file, ScopeMode::ChangedLines),
         vec!["com.acme.Outer#compute", "com.acme.Outer$Pair#sum"]
     );
-    assert_eq!(
-        lod_targets(&by_file, ScopeMode::WholeFile),
-        vec!["com.acme.Outer"]
-    );
+    let whole = lod_targets(&by_file, ScopeMode::WholeFile);
+    assert_eq!(whole, vec!["com.acme.Outer"]);
     assert_eq!(
         changed_method_ranges(&all_ranges, &FileDiff::WholeFile),
         all_ranges
