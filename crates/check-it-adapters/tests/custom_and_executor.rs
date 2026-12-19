@@ -18,21 +18,16 @@ use common::{RecordingRunner, command_output, context_at};
 fn custom_step_maps_exit_zero_to_clean_one_to_finding_and_two_plus_to_env_error() {
     let ctx = context_at(PathBuf::from("/repo"), PathBuf::from("/tmp"));
     let step = custom_argv_step("policy", &["check-policy", "--fast"], "crates/app");
+    let clean = RecordingRunner::returning(command_output(0, "", ""));
+    let fail_one = RecordingRunner::returning(command_output(1, "", "rule violated"));
 
     assert_eq!(
-        run_custom_step(&step, &ctx, &RecordingRunner::returning(command_output(0, "", ""))),
+        run_custom_step(&step, &ctx, &clean),
         ToolOutcome::Findings(Vec::new())
     );
-    let one_runner = RecordingRunner::returning(command_output(1, "", "rule violated"));
-    assert_single_custom_finding(run_custom_step(&step, &ctx, &one_runner));
-    assert_custom_call_env_and_cwd(&one_runner);
-
-    let two_runner = RecordingRunner::returning(command_output(2, "", "bad flag"));
-    assert_env_error(run_custom_step(&step, &ctx, &two_runner), "policy", "bad flag");
-    let signal_runner = RecordingRunner::failing(|| PlatformError::TerminatedBySignal {
-        program: "check-policy".to_owned(),
-    });
-    assert_env_error(run_custom_step(&step, &ctx, &signal_runner), "policy", "signal");
+    assert_single_custom_finding(run_custom_step(&step, &ctx, &fail_one));
+    assert_custom_call_env_and_cwd(&fail_one);
+    assert_custom_env_errors(&step, &ctx);
 }
 
 #[test]
@@ -104,7 +99,10 @@ fn run_gated_step(
     let (lock, cvar) = gate;
     if spec.program == "first" {
         let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
-        let _ = cvar.wait_timeout_while(guard, Duration::from_secs(2), |done| !*done);
+        let (done, _) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+            .expect("condvar wait");
+        assert!(*done, "second step did not complete before first timed out");
         return Ok(command_output(1, "first-msg", ""));
     }
     let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -134,6 +132,23 @@ fn assert_custom_call_env_and_cwd(runner: &RecordingRunner) {
     assert_eq!(
         calls[0].env.get(std::ffi::OsStr::new("MODE")),
         Some(&std::ffi::OsString::from("ci"))
+    );
+}
+
+fn assert_custom_env_errors(step: &StepSpec, ctx: &check_it_adapters::AdapterContext) {
+    let two_runner = RecordingRunner::returning(command_output(2, "", "bad flag"));
+    let signal_runner = RecordingRunner::failing(|| PlatformError::TerminatedBySignal {
+        program: "check-policy".to_owned(),
+    });
+    assert_env_error(
+        run_custom_step(step, ctx, &two_runner),
+        "policy",
+        "bad flag",
+    );
+    assert_env_error(
+        run_custom_step(step, ctx, &signal_runner),
+        "policy",
+        "signal",
     );
 }
 
