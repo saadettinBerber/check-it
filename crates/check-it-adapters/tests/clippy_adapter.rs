@@ -37,23 +37,18 @@ fn grades_too_many_lines_warn_up_to_twenty_and_error_above() {
 fn skips_test_only_lints_for_test_and_bench_targets() {
     let tmp = TempDir::new().expect("tempdir");
     let json = [
-        diag_json("test", "clippy::unwrap_used", "src/a.rs", 1),
-        diag_json("bench", "clippy::dbg_macro", "src/a.rs", 2),
-        diag_json("test", "clippy::too_many_arguments", "src/a.rs", 3),
-        diag_json("lib", "clippy::unwrap_used", "src/a.rs", 4),
+        diag_json("test", "clippy::unwrap_used", ("src/a.rs", 1)),
+        diag_json("bench", "clippy::dbg_macro", ("src/a.rs", 2)),
+        diag_json("test", "clippy::too_many_arguments", ("src/a.rs", 3)),
+        diag_json("lib", "clippy::unwrap_used", ("src/a.rs", 4)),
     ]
     .join("\n");
     let runner = RecordingRunner::returning(command_output(0, &json, ""));
     let ctx = context_at(tmp.path().to_path_buf(), tmp.path().join("tmp"));
 
     let findings = unwrap_findings(run_clippy(&builtin_step("clippy"), &ctx, &runner));
-
-    let kept: Vec<_> = findings
-        .iter()
-        .map(|f| (f.rule.as_str(), f.location.line(), f.severity))
-        .collect();
     assert_eq!(
-        kept,
+        summarize_findings(&findings),
         vec![
             ("too_many_arguments", Some(3), Severity::Error),
             ("unwrap_used", Some(4), Severity::Error),
@@ -101,7 +96,8 @@ fn compiler_error_code_returns_environment_error() {
     );
 }
 
-fn diag_json(kind: &str, code: &str, file: &str, line: usize) -> String {
+fn diag_json(kind: &str, code: &str, span: (&str, usize)) -> String {
+    let (file, line) = span;
     format!(
         r#"{{"reason":"compiler-message","target":{{"kind":["{kind}"]}},"message":{{"level":"warning","message":"{code} hit","code":{{"code":"{code}"}},"spans":[{{"file_name":"{file}","line_start":{line},"is_primary":true}}]}}}}"#
     )
@@ -112,6 +108,13 @@ fn write_src(path: &Path, content: &str) {
         fs::create_dir_all(parent).expect("create src dir");
     }
     fs::write(path, content).expect("write src");
+}
+
+fn summarize_findings(findings: &[Finding]) -> Vec<(&str, Option<usize>, Severity)> {
+    findings
+        .iter()
+        .map(|f| (f.rule.as_str(), f.location.line(), f.severity))
+        .collect()
 }
 
 fn unwrap_findings(outcome: ToolOutcome) -> Vec<Finding> {
@@ -125,7 +128,11 @@ fn assert_clippy_invocation(runner: &RecordingRunner) {
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].program, "cargo");
-    assert!(calls[0].env.contains_key(std::ffi::OsStr::new("CLIPPY_CONF_DIR")));
+    assert!(
+        calls[0]
+            .env
+            .contains_key(std::ffi::OsStr::new("CLIPPY_CONF_DIR"))
+    );
     assert!(calls[0].args.iter().any(|a| a == "--message-format=json"));
     assert!(calls[0].args.iter().any(|a| a == "clippy::too_many_lines"));
 }
