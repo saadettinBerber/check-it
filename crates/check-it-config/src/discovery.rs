@@ -53,7 +53,7 @@ pub fn embedded_default_layer() -> ConfigLayer {
         ),
         (
             "clippy".to_owned(),
-            default_builtin_step("clippy", &["cargo", "clippy"]),
+            default_builtin_step("clippy", &["cargo", "cargo-clippy"]),
         ),
     ]);
     let flows = BTreeMap::from([("check".to_owned(), default_check_flow())]);
