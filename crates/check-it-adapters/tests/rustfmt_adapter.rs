@@ -3,7 +3,9 @@ mod common;
 use std::path::PathBuf;
 
 use check_it_adapters::run_rustfmt;
-use check_it_core::{Finding, FindingKind, Severity, ToolOutcome, collapse_format_findings};
+use check_it_core::{
+    Finding, FindingKind, FormatMode, Severity, ToolOutcome, collapse_format_findings,
+};
 use check_it_platform::PlatformError;
 
 use common::{
@@ -65,6 +67,52 @@ fn returns_empty_findings_when_rustfmt_exits_zero() {
         run_rustfmt(&builtin_step("rustfmt"), &ctx, &clean),
         ToolOutcome::Findings(Vec::new())
     );
+}
+
+#[test]
+fn applies_cargo_fmt_when_format_mode_is_apply() {
+    let mut ctx = context_at(PathBuf::from("/repo"), PathBuf::from("/tmp"));
+    ctx.format_mode = FormatMode::Apply;
+    let runner = RecordingRunner::returning(command_output(0, "", ""));
+    let mut custom_step = builtin_step("rustfmt");
+    custom_step.args = vec![
+        "fmt".to_owned(),
+        "--all".to_owned(),
+        "--".to_owned(),
+        "--check".to_owned(),
+    ];
+
+    let default_outcome = run_rustfmt(&builtin_step("rustfmt"), &ctx, &runner);
+    let custom_outcome = run_rustfmt(&custom_step, &ctx, &runner);
+
+    assert_eq!(default_outcome, ToolOutcome::Findings(Vec::new()));
+    assert_eq!(custom_outcome, ToolOutcome::Findings(Vec::new()));
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].program, "cargo");
+    assert_eq!(calls[0].args, vec!["fmt", "--all"]);
+    assert_eq!(calls[0].cwd, Some(PathBuf::from("/repo")));
+    assert_eq!(calls[1].args, vec!["fmt", "--all"]);
+}
+
+#[test]
+fn returns_environment_error_when_cargo_fmt_apply_fails() {
+    let mut ctx = context_at(PathBuf::from("/repo"), PathBuf::from("/tmp"));
+    ctx.format_mode = FormatMode::Apply;
+    let step = builtin_step("rustfmt");
+    let nonzero = RecordingRunner::returning(command_output(1, "", "permission denied"));
+    let diff_exit = RecordingRunner::returning(command_output(1, SAMPLE_DIFF, ""));
+    let missing = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
+        program: "cargo".to_owned(),
+    });
+
+    assert_env_error(
+        run_rustfmt(&step, &ctx, &nonzero),
+        "rustfmt",
+        "permission denied",
+    );
+    assert_env_error(run_rustfmt(&step, &ctx, &diff_exit), "rustfmt", "Diff in");
+    assert_env_error(run_rustfmt(&step, &ctx, &missing), "rustfmt", "not found");
 }
 
 fn assert_cargo_fmt_call(runner: &RecordingRunner) {
