@@ -33,8 +33,12 @@ impl<'a> GitInspector<'a> {
 
     /// Queries the worktree root and `.git` directory containing `cwd`.
     pub fn repo_info(&self, cwd: &Path) -> Result<GitRepoInfo, GitError> {
-        let root_out = self.run_git(cwd, &["rev-parse", "--show-toplevel"])?;
-        let worktree_root = canonicalize_or_lexical(Path::new(root_out.trim()));
+        let root_args = ["rev-parse", "--show-toplevel"];
+        let root_out = self.run_git_raw(cwd, &root_args)?;
+        if root_out.exit_code != 0 {
+            return Err(classify_repo_error(cwd, &root_args, &root_out));
+        }
+        let worktree_root = canonicalize_or_lexical(Path::new(root_out.stdout.trim()));
         let dir_out = self.run_git(cwd, &["rev-parse", "--git-dir"])?;
         let git_dir = resolve_git_dir(cwd, dir_out.trim());
         Ok(GitRepoInfo {
@@ -45,14 +49,36 @@ impl<'a> GitInspector<'a> {
 
     /// Builds a `DiffScope` for tracked changes since `since` plus untracked files.
     pub fn diff_scope(&self, root: &Path, since: &str) -> Result<DiffScope, GitError> {
-        let diff_out = self.run_git(
-            root,
-            &["diff", "-U0", "--relative", "--diff-filter=d", since, "--"],
-        )?;
-        let mut scope = build_tracked_scope(&diff_out)?;
+        let mut scope = if self.has_commit(root, since)? {
+            let diff_out = self.run_git(
+                root,
+                &["diff", "-U0", "--relative", "--diff-filter=d", since, "--"],
+            )?;
+            build_tracked_scope(&diff_out)?
+        } else if since == "HEAD" {
+            DiffScope::new()
+        } else {
+            return Err(GitError::InvalidRevision {
+                rev: since.to_owned(),
+            });
+        };
         let untracked_out = self.run_git(root, &["ls-files", "--others", "--exclude-standard"])?;
         append_untracked_files(&mut scope, &untracked_out)?;
         Ok(scope)
+    }
+
+    fn has_commit(&self, root: &Path, rev: &str) -> Result<bool, GitError> {
+        let commit_ref = format!("{rev}^{{commit}}");
+        let output = self.run_git_raw(root, &["rev-parse", "--verify", "--quiet", &commit_ref])?;
+        if output.exit_code == 0 {
+            return Ok(true);
+        }
+        if is_not_a_repository(&output) {
+            return Err(GitError::NotARepository {
+                path: root.to_path_buf(),
+            });
+        }
+        Ok(false)
     }
 
     /// Computes the merge base commit SHA between `HEAD` and `base_ref`.
@@ -127,6 +153,22 @@ fn insert_scope_entry(scope: &mut DiffScope, path: &str, diff: FileDiff) -> Resu
         .map_err(|err| GitError::InvalidDiff {
             message: err.to_string(),
         })
+}
+
+fn is_not_a_repository(output: &CommandOutput) -> bool {
+    output
+        .stderr
+        .to_ascii_lowercase()
+        .contains("not a git repository")
+}
+
+fn classify_repo_error(cwd: &Path, args: &[&str], output: &CommandOutput) -> GitError {
+    if is_not_a_repository(output) {
+        return GitError::NotARepository {
+            path: cwd.to_path_buf(),
+        };
+    }
+    command_failed(args, output)
 }
 
 fn command_failed(args: &[&str], output: &CommandOutput) -> GitError {
