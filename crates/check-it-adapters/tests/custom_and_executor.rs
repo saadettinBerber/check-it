@@ -100,6 +100,37 @@ fn runs_format_pass_only_for_format_steps() {
     assert_only_format_apply_calls(&runner.calls());
 }
 
+#[test]
+fn executes_final_builtin_steps_through_executor() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let ctx = setup_final_fixture(&tmp);
+    let runner = RecordingRunner::with_fn(final_stub_response);
+    let plan = final_plan();
+
+    let outcomes = execute_plan(&plan, &ctx, &runner);
+
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes.iter().all(|item| matches!(
+        item,
+        ToolOutcome::ScopedFindings(_) | ToolOutcome::Findings(_)
+    )));
+    assert_final_programs_invoked(&runner.calls());
+}
+
+#[test]
+fn run_serial_stops_on_environment_error() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let ctx = setup_final_fixture(&tmp);
+    let runner = RecordingRunner::returning(command_output(1, "", "maven compile error"));
+    let plan = java_final_serial_plan();
+
+    let outcomes = execute_plan(&plan, &ctx, &runner);
+
+    assert_eq!(outcomes.len(), 1);
+    assert_env_error(outcomes[0].clone(), "pit", "maven compile error");
+    assert_eq!(runner.calls().len(), 1);
+}
+
 fn setup_java_fixture(tmp: &TempDir) -> AdapterContext {
     let root = tmp.path().join("repo");
     let data = tmp.path().join("data");
@@ -332,4 +363,78 @@ fn extract_finding_message(outcome: &ToolOutcome) -> &str {
             .expect("expected finding"),
         ToolOutcome::EnvironmentError { message, .. } => panic!("unexpected env error: {message}"),
     }
+}
+
+fn setup_final_fixture(tmp: &TempDir) -> AdapterContext {
+    let mut ctx = setup_java_fixture(tmp);
+    write_fixture(
+        &ctx.data_dir
+            .join("error_prone_core-2.52.0-with-dependencies.jar"),
+        "stub",
+    );
+    write_fixture(
+        &ctx.data_dir.join("dataflow-errorprone-3.41.0-eisop1.jar"),
+        "stub",
+    );
+    write_fixture(&ctx.data_dir.join("pitest-junit5-plugin-1.2.3.jar"), "stub");
+    write_fixture(&ctx.workspace_root.join("src/lib.rs"), "pub fn ok() {}\n");
+    let mut scope = single_java_scope();
+    scope
+        .insert("src/lib.rs", FileDiff::WholeFile)
+        .expect("insert rust file");
+    ctx.diff_scope = Some(scope);
+    ctx
+}
+
+fn final_plan() -> ExecutionPlan {
+    ExecutionPlan {
+        flow_name: "final".to_owned(),
+        diff_scoped: true,
+        output_mode: OutputMode::Default,
+        format_mode: FormatMode::CheckOnly,
+        max_body: None,
+        groups: vec![PlanGroup::Serial(vec![
+            plan_step(builtin_step("cargo-mutants")),
+            plan_step(builtin_step("pit")),
+            plan_step(builtin_step("error-prone")),
+        ])],
+    }
+}
+
+fn java_final_serial_plan() -> ExecutionPlan {
+    ExecutionPlan {
+        flow_name: "final".to_owned(),
+        diff_scoped: true,
+        output_mode: OutputMode::Default,
+        format_mode: FormatMode::CheckOnly,
+        max_body: None,
+        groups: vec![PlanGroup::Serial(vec![
+            plan_step(builtin_step("pit")),
+            plan_step(builtin_step("error-prone")),
+        ])],
+    }
+}
+
+fn final_stub_response(
+    spec: &CommandSpec,
+) -> Result<check_it_platform::CommandOutput, PlatformError> {
+    if spec.program == "mvn" {
+        let report = spec
+            .cwd
+            .as_ref()
+            .expect("cwd")
+            .join("target/pit-reports/mutations.xml");
+        write_fixture(&report, "<mutations/>");
+    }
+    Ok(command_output(0, "", ""))
+}
+
+fn assert_final_programs_invoked(calls: &[CommandSpec]) {
+    let has_cargo = calls.iter().any(|spec| spec.program == "cargo");
+    let has_mvn = calls.iter().any(|spec| spec.program == "mvn");
+    let has_javac = calls.iter().any(|spec| spec.program == "javac");
+    assert!(
+        has_cargo && has_mvn && has_javac,
+        "missing final calls: {calls:?}"
+    );
 }
