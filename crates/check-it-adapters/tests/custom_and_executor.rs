@@ -116,8 +116,16 @@ fn setup_java_fixture(tmp: &TempDir) -> AdapterContext {
 
 const JAVA_REL_PATH: &str = "src/main/java/com/example/App.java";
 const JAVA_SOURCE: &str = "package com.example;\nclass App {\n    void run() {}\n}\n";
-const SAMPLE_AST: &str =
-    "CLASS_DEF -> CLASS_DEF [2:0]\n|--IDENT -> App [2:6]\n|--OBJBLOCK -> OBJBLOCK [2:10]\n    |--METHOD_DEF -> METHOD_DEF [3:4]\n    |--IDENT -> run [3:9]\n";
+const SAMPLE_AST: &str = "\
+COMPILATION_UNIT -> COMPILATION_UNIT [1:0]
+|--CLASS_DEF -> CLASS_DEF [2:0]
+|   |--IDENT -> App [2:6]
+|   `--OBJBLOCK -> OBJBLOCK [2:10]
+|       |--METHOD_DEF -> METHOD_DEF [3:4]
+|       |   |--IDENT -> run [3:9]
+|       |   `--SLIST -> { [3:15]
+|       |       `--RCURLY -> } [3:16]
+";
 
 fn write_fixture(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -179,7 +187,9 @@ fn mixed_format_and_check_plan() -> ExecutionPlan {
     }
 }
 
-fn java_stub_response(spec: &CommandSpec) -> Result<check_it_platform::CommandOutput, PlatformError> {
+fn java_stub_response(
+    spec: &CommandSpec,
+) -> Result<check_it_platform::CommandOutput, PlatformError> {
     if spec.program == "law-of-demeter" {
         return Ok(command_output(0, "", ""));
     }
@@ -204,9 +214,9 @@ fn assert_java_programs_invoked(calls: &[CommandSpec]) {
     let has_fmt = calls
         .iter()
         .any(|spec| has_arg_containing(spec, "google-java-format"));
-    let has_cs = calls
-        .iter()
-        .any(|spec| has_arg_containing(spec, "checkstyle") && spec.args.iter().any(|arg| arg == "-c"));
+    let has_cs = calls.iter().any(|spec| {
+        has_arg_containing(spec, "checkstyle") && spec.args.iter().any(|arg| arg == "-c")
+    });
     let has_lod = calls.iter().any(|spec| spec.program == "law-of-demeter");
     assert!(
         has_fmt && has_cs && has_lod,

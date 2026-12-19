@@ -18,6 +18,6 @@ pub use context::{
     AdapterContext, AdapterError, JarLookup, resolve_tool_jar, write_file_idempotent_atomic,
 };
 pub use custom::run_custom_step;
-pub use executor::execute_plan;
+pub use executor::{execute_plan, run_format_pass};
 pub use item_end::item_end;
 pub use rustfmt::{parse_rustfmt_output, run_rustfmt};

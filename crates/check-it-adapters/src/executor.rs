@@ -3,12 +3,15 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use check_it_core::{ExecutionPlan, PlanGroup, PlanStep, StepKind, ToolOutcome};
+use check_it_core::{ExecutionPlan, FormatMode, PlanGroup, PlanStep, StepKind, ToolOutcome};
 use check_it_platform::CommandRunner;
 
+use crate::checkstyle::run_checkstyle;
 use crate::clippy::run_clippy;
 use crate::context::{AdapterContext, env_error};
 use crate::custom::run_custom_step;
+use crate::java_format::run_java_format;
+use crate::law_of_demeter::run_law_of_demeter;
 use crate::rustfmt::run_rustfmt;
 
 /// Executes every group in `plan`, returning outcomes strictly in plan order.
@@ -25,6 +28,32 @@ pub fn execute_plan(
         }
     }
     outcomes
+}
+
+/// Runs only builtin format steps sequentially in plan order with `FormatMode::Apply`.
+pub fn run_format_pass(
+    plan: &ExecutionPlan,
+    ctx: &AdapterContext,
+    runner: &dyn CommandRunner,
+) -> Vec<ToolOutcome> {
+    let mut apply_ctx = ctx.clone();
+    apply_ctx.format_mode = FormatMode::Apply;
+    plan.groups
+        .iter()
+        .flat_map(group_steps)
+        .filter(|plan_step| is_format_builtin(&plan_step.step.kind))
+        .map(|plan_step| execute_step_guarded(plan_step, &apply_ctx, runner))
+        .collect()
+}
+
+fn group_steps(group: &PlanGroup) -> &[PlanStep] {
+    match group {
+        PlanGroup::Serial(steps) | PlanGroup::Parallel(steps) => steps,
+    }
+}
+
+fn is_format_builtin(kind: &StepKind) -> bool {
+    matches!(kind, StepKind::Builtin { tool } if tool == "rustfmt" || tool == "google-java-format")
 }
 
 fn run_serial(
@@ -86,6 +115,15 @@ fn execute_step(
     match &step.kind {
         StepKind::Builtin { tool } if tool == "rustfmt" => run_rustfmt(step, ctx, runner),
         StepKind::Builtin { tool } if tool == "clippy" => run_clippy(step, ctx, runner),
+        StepKind::Builtin { tool } if tool == "google-java-format" => {
+            run_java_format(plan_step, ctx, runner)
+        }
+        StepKind::Builtin { tool } if tool == "checkstyle" => {
+            run_checkstyle(plan_step, ctx, runner)
+        }
+        StepKind::Builtin { tool } if tool == "law-of-demeter" => {
+            run_law_of_demeter(plan_step, ctx, runner)
+        }
         StepKind::Builtin { tool } => {
             env_error(&step.id, format!("unsupported builtin tool: {tool}"))
         }
