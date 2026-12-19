@@ -15,19 +15,19 @@
 ## Kısa yolculuklar
 
 ### Y1 · Yönetilen JAR durum ve SHA-256 doğrulaması
-- **Testler:** `verifies_managed_jar_in_data_dir_legacy_dir_missing_and_mismatch`
+- **Testler:** `verifies_managed_jar_in_env_data_dir_legacy_dir_missing_and_mismatch`
 - **Red:** `verify_managed_jar` yok.
-- **Green:** Önce `step_env` / `data_dir`, ardından legacy dizin (`~/.local/share/java-check`) kontrol edilir; dosya varsa `sha256.rs` ile akışlı özet hesaplanır ve sonuç `JarHealth::{PresentData, PresentLegacy, Missing, ChecksumMismatch}` olarak sınıflanır.
+- **Green:** Önce `step_env` (açık env override varsa), sonra `data_dir`, ardından enjekte edilen `legacy_dir` (`~/.local/share/java-check`) kontrol edilir; dosya varsa `sha256.rs` ile akışlı özet hesaplanır ve sonuç `JarHealth::{EnvOverrideValid, EnvOverrideInvalid, PresentData, PresentLegacy, Missing, ChecksumMismatch}` olarak sınıflanır. Testler `HOME` değişkenini değiştirmeden enjekte `legacy_dir` ve `step_env` ile çalışır.
 
 ### Y2 · SHA-256 doğrulamalı ve atomik otomatik JAR kurulumu
-- **Testler:** `skips_download_when_managed_jar_already_valid`, `downloads_verifies_and_atomically_renames_missing_or_corrupt_jar`, `removes_part_file_and_errors_on_checksum_mismatch_or_curl_failure`
+- **Testler:** `skips_download_when_managed_jar_already_valid`, `downloads_verifies_and_atomically_renames_missing_or_corrupt_jar`, `removes_part_file_and_errors_on_checksum_mismatch_or_curl_failure`, `rejects_corrupt_env_override_without_silent_data_dir_install`
 - **Red:** `install_managed_jar` yok.
-- **Green:** `data_dir` veya `legacy_dir` altında geçerli SHA-256'lı dosya varsa indirme atlanır. Eksik veya bozuk `data_dir` dosyasında benzersiz `<jar>.<pid>.<seq>.part` hedefine `CommandSpec::new("curl").args(["-fsSL", "-o", part, url])` çalıştırılır; SHA-256 tutmazsa RAII koruyucu `.part` dosyasını silip hata döner; tutarsa atomik `fs::rename` ile hedefe taşınır ve eski bozuk dosya üzerine yazılır.
+- **Green:** Geçerli `EnvOverrideValid`, `PresentData` veya `PresentLegacy` varsa indirme atlanır. `EnvOverrideInvalid` durumunda (kullanıcı açık env override'ı bozuk dosyayı gösteriyorsa) `data_dir` içine sessizce indirip sağlıklı saymak yerine doğrudan hata döner. Eksik veya bozuk `data_dir` dosyasında aynı dosya sistemindeki `<data_dir>/<jar>.<pid>.<seq>.part` hedefine `CommandSpec::new("curl").args(["-fsSL", "--proto", "=https", "--tlsv1.2", "-o", part, url])` çalıştırılır; SHA-256 tutmazsa RAII koruyucu `.part` dosyasını silip hata döner; tutarsa atomik `fs::rename` ile hedefe taşınır ve eski bozuk dosya üzerine yazılır.
 
 ### Y3 · `run_doctor` raporu ve sağlık kararı
 - **Testler:** `doctor_reports_healthy_only_when_required_tools_and_jars_pass`, `doctor_install_mode_repairs_missing_jars_and_all_mode_checks_every_jar`
 - **Red:** `run_doctor` ve `DoctorReport` yok.
-- **Green:** `DoctorRequest` (`dirs`, `required_tools`, `managed_jars`, `install`, `check_all`) üzerinden araç ve JAR raporları tek tipli `DoctorReport` olarak döner; `install = true` iken eksik/bozuk yönetilen JAR'lar otomatik kurulur ve yeniden doğrulanır; `is_healthy()` yalnız tüm gerekli araçlar ve JAR'lar sorunsuz olduğunda `true` döner.
+- **Green:** `DoctorRequest` (`data_dir`, `legacy_dir: Option<PathBuf>`, `step_env: BTreeMap<String, String>`, `required_tools`, `managed_jars`, `install`, `check_all`) üzerinden araç ve JAR raporları tek tipli `DoctorReport` olarak döner; `install = true` iken eksik/bozuk `data_dir` JAR'ları otomatik kurulur ve yeniden doğrulanır; `curl` yalnız indirme gerektiğinde aranır (tüm gerekli JAR'lar geçerliyken ve `--install` yokken eksik `curl` `doctor`'ı düşürmez). `is_healthy()` yalnız tüm gerekli araçlar ve JAR'lar sorunsuz olduğunda `true` döner.
 
 ## Bitiş
 

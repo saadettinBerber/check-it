@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**20 Aralık 2026** · **Faz 1 (`ff574a7`, `75/75` test) ve Faz 2 (`D8`–`D11`, `R4`: `84a776c`, ArchUnit sınır testleri, dogfooding, `R4` sonrası belgesiz okuma: `07ed13a`, `117/117` test yeşil) tamamlandı ve `main` dalına birleştirildi.** **Faz 3 planı hazırlandı** (`D12`–`D15`, `R5`, Linux Docker doğrulaması ve `R5` sonrası belgesiz okuma — `final`, `doctor` ve SHA-256 doğrulamalı otomatik JAR kurulumu); bağımsız Helium incelemesi sonrası kullanıcı onayı bekleniyor.
+**20 Aralık 2026** · **Faz 1 (`ff574a7`, `75/75` test) ve Faz 2 (`D8`–`D11`, `R4`: `84a776c`, ArchUnit sınır testleri, dogfooding, `R4` sonrası belgesiz okuma: `07ed13a`, `117/117` test yeşil) tamamlandı ve `main` dalına birleştirildi.** **Faz 3 planı onaylandı ve inceleme bulguları işlendi** (`D12`–`D15`, `R5`, Linux Docker doğrulaması ve `R5` sonrası belgesiz okuma — `final`, `doctor` ve SHA-256 doğrulamalı otomatik JAR kurulumu).
 
 ## Kaynaklar
 
@@ -30,12 +30,12 @@
 | Çalışma düzeni | Bağımsız crate'ler `paralel worktree` (`D2-saadettinBerber`+`D3-saadettinBerber` ve `D4-saadettinBerber`+`D5-saadettinBerber` paralel); bağımlı işler sıralı |
 | Dal ve worktree adları | Açık ve konuya özel (`feat/...`, `fix/...`, `refactor/...`); kullanıcı adı yer almaz (`AGENTS.md` kuralı öncelikli) |
 | Çatışma çözümü | `dur ve bildir` |
-| Refactoring | Zorunlu planlı noktalar (`R1`, `R2`, `R3`) — her iş bir `R<n>` noktasına bağlıdır |
+| Refactoring | Zorunlu planlı noktalar (`R1`–`R5`) — her iş bir `R<n>` noktasına bağlıdır |
 | Green denetimi | Etkilenen testler + `rust-check` + `cargo tree -p check-it-core --edges normal` (sıfır dış bağımlılık) + depo kökünde `cargo check --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` |
 | Refactor denetimi | `rust-check --class` / `rust-check --since <taban>` (gerekirse `--strict`) + `cargo tree -p check-it-core --edges normal` + tüm workspace testleri ve 4 zorunlu kontrol |
-| Belgesiz okuma | `R3 sonrasında` Faz 1 test okunurluğu (`clean-code-test-readability`) |
-| Final | Uygulanmayacak (kullanıcı kararı, 20 Aralık 2026) |
-| Mutation testing | Uygulanmayacak (kullanıcı kararı, 20 Aralık 2026) |
+| Belgesiz okuma | `R3` (Faz 1), `R4` (Faz 2) ve `R5` (Faz 3) sonrası test okunurluğu (`clean-code-test-readability`) |
+| Final | `check-it` kendi deposunda koşulmaz; ürün özelliği olarak Faz 3'te (`check-it final`) geliştirilir |
+| Mutation testing | `check-it` kendi deposunda koşulmaz; `cargo-mutants` ve PIT adaptörleri Faz 3'te geliştirilir |
 
 ## Yapılacak işler
 
