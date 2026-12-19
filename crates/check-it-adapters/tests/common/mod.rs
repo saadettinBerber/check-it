@@ -52,12 +52,8 @@ impl CommandRunner for RecordingRunner {
 }
 
 pub fn context_at(root: PathBuf, temp_dir: PathBuf) -> AdapterContext {
-    AdapterContext {
-        workspace_root: root,
-        target_dir: None,
-        git_dir: None,
-        temp_dir,
-    }
+    let data_dir = temp_dir.join("data");
+    AdapterContext::new(root, temp_dir, data_dir)
 }
 
 pub fn builtin_step(id: &str) -> StepSpec {

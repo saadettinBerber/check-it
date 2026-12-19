@@ -64,12 +64,13 @@ fn make_ctx(
     target_dir: Option<std::path::PathBuf>,
     tmp: &TempDir,
 ) -> AdapterContext {
-    AdapterContext {
+    let mut ctx = AdapterContext::new(
         workspace_root,
-        target_dir,
-        git_dir: None,
-        temp_dir: tmp.path().join("fallback-tmp"),
-    }
+        tmp.path().join("fallback-tmp"),
+        tmp.path().join("data"),
+    );
+    ctx.target_dir = target_dir;
+    ctx
 }
 
 fn assert_fallback_dir(ctx: &AdapterContext, expected: &Path) {
