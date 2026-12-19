@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use check_it_config::{LayerPaths, RepoPaths, load_layers};
+use check_it_config::{LayerPaths, RepoPaths, embedded_default_layer, load_layers};
 use check_it_core::{
-    ConfigLayer, EnvPatch, FlowGroup, FlowSpec, LayerOrigin, StepKind, merge_layers,
+    ConfigLayer, EnvPatch, FlowGroup, FlowSpec, LayerOrigin, ShadowRule, StepKind, merge_layers,
 };
 use check_it_platform::{PlatformDirs, TargetOs};
 use tempfile::TempDir;
@@ -175,4 +175,73 @@ fn assert_flattened_global_layer(global: &ConfigLayer) {
         global.steps["clippy"].env.get("MAC_ONLY"),
         Some(&EnvPatch::Set("yes".to_owned()))
     );
+}
+
+#[test]
+fn embedded_defaults_include_rust_and_java_flows_with_shadow_rules() {
+    let embedded = embedded_default_layer();
+    let rust_flow = parallel_flow(&["rustfmt", "clippy"]);
+    let java_flow = parallel_flow(&["google-java-format", "checkstyle", "law-of-demeter"]);
+    assert_eq!(embedded.flows.get("rust-check"), Some(&rust_flow));
+    assert_eq!(embedded.flows.get("java-check"), Some(&java_flow));
+    assert_eq!(embedded.flows.get("check"), Some(&rust_flow));
+    assert_eq!(
+        embedded.steps["google-java-format"].requires,
+        Some(vec!["java".to_owned()])
+    );
+    assert_eq!(
+        embedded.steps["checkstyle"].requires,
+        Some(vec!["java".to_owned()])
+    );
+    assert_eq!(embedded.steps["law-of-demeter"].requires, Some(Vec::new()));
+    assert_eq!(embedded.shadow_rules, expected_shadow_rules());
+}
+
+#[test]
+fn selects_java_check_flow_for_maven_gradle_and_java_source_markers() {
+    let java_flow = parallel_flow(&["google-java-format", "checkstyle", "law-of-demeter"]);
+    let rust_flow = parallel_flow(&["rustfmt", "clippy"]);
+    for marker in ["pom.xml", "build.gradle", "build.gradle.kts"] {
+        assert_marker_selects_flow(&[marker], &java_flow);
+    }
+    assert_dir_marker_selects_flow("src/main/java", &java_flow);
+    assert_marker_selects_flow(&["Cargo.toml", "pom.xml"], &rust_flow);
+}
+
+fn parallel_flow(steps: &[&str]) -> FlowSpec {
+    FlowSpec {
+        groups: vec![FlowGroup::Parallel(
+            steps.iter().map(|s| (*s).to_owned()).collect(),
+        )],
+        diff_scoped: true,
+    }
+}
+
+fn expected_shadow_rules() -> Vec<ShadowRule> {
+    vec![
+        ShadowRule {
+            error_rule: "methodLengthError".to_owned(),
+            warning_rule: "methodLengthWarning".to_owned(),
+        },
+        ShadowRule {
+            error_rule: "statementCountError".to_owned(),
+            warning_rule: "methodLengthWarning".to_owned(),
+        },
+    ]
+}
+
+fn assert_marker_selects_flow(files: &[&str], expected: &FlowSpec) {
+    let fixture = TempLayerFixture::new();
+    for file in files {
+        fixture.write(LayerFile::Project(file), "");
+    }
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].flows.get("check"), Some(expected));
+}
+
+fn assert_dir_marker_selects_flow(rel_dir: &str, expected: &FlowSpec) {
+    let fixture = TempLayerFixture::new();
+    std::fs::create_dir_all(fixture.paths.project_root.join(rel_dir)).expect("create marker dir");
+    let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].flows.get("check"), Some(expected));
 }
