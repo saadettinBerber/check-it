@@ -322,6 +322,8 @@ mod tests {
         assert_eq!(report.error_count, 0);
         assert_eq!(report.warning_count, 1);
         assert_eq!(report.stdout_groups.len(), 1);
+        assert_eq!(report.stdout_groups[0].file, "src/a.rs");
+        assert_eq!(report.stdout_groups[0].findings[0].rule, "warn_only");
         assert!(report.log_warnings.is_empty());
         assert_eq!(report.exit_outcome, ExitOutcome::CheckFailure);
         assert_eq!(report.exit_outcome.code(), 1);
@@ -352,8 +354,7 @@ mod tests {
         let warnings = vec![warn_finding("src/lib.rs", 9, "w_rule")];
         let entry = format_warning_log(&meta, &warnings);
         assert_eq!(entry.file_name, "2026-12-20_01-02-03-4242-7.log");
-        assert!(entry.content.contains("src/lib.rs:9"));
-        assert!(entry.content.contains("w_rule"));
+        assert_eq!(entry.content, "src/lib.rs:9 [clippy/w_rule] w_rule hit\n");
     }
 
     #[test]

@@ -367,7 +367,10 @@ steps:
         let wrong_version = "schema_version: 2\n";
         let unknown_err = parse_layer_str(unknown_field, ConfigFormat::Yaml, project_linux());
         let version_err = parse_layer_str(wrong_version, ConfigFormat::Yaml, project_linux());
-        assert!(matches!(unknown_err, Err(ConfigError::Parse { .. })));
+        assert!(matches!(
+            &unknown_err,
+            Err(ConfigError::Parse { message, .. }) if message.contains("mystery")
+        ));
         assert!(matches!(
             version_err,
             Err(ConfigError::UnsupportedSchemaVersion {

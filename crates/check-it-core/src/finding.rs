@@ -412,8 +412,14 @@ mod tests {
             Location::new("src/lib.rs", 0),
             Err(CoreError::InvalidLine { line: 0 })
         );
-        assert!(Location::new("   ", 1).is_err());
-        assert!(Location::new("../outside.rs", 1).is_err());
+        assert!(matches!(
+            Location::new("   ", 1),
+            Err(CoreError::InvalidPath { .. })
+        ));
+        assert!(matches!(
+            Location::new("../outside.rs", 1),
+            Err(CoreError::InvalidPath { .. })
+        ));
     }
 
     #[test]

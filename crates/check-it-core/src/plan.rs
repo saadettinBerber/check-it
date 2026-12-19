@@ -280,4 +280,15 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn rejects_unknown_flow_name() {
+        let config = sample_config(vec![enabled_step("on")], vec![]);
+        assert_eq!(
+            build_plan(&config, &run_options("missing")),
+            Err(CoreError::UnknownFlow {
+                flow_name: "missing".to_owned(),
+            })
+        );
+    }
 }

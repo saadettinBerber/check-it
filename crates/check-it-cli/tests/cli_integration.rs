@@ -401,7 +401,9 @@ fn config_conflict_and_invalid_since_write_only_to_stderr_and_exit_two() {
     let conflict = env.command().args(["check"]).output().expect("conflict");
     assert_eq!(conflict.status.code(), Some(2));
     assert_eq!(stdout_str(&conflict), "");
-    assert!(!stderr_str(&conflict).trim().is_empty());
+    let conflict_err = stderr_str(&conflict);
+    assert!(conflict_err.contains(".check-it.yaml"));
+    assert!(conflict_err.contains(".check-it.json"));
 
     fs::remove_file(env.repo.join(".check-it.json")).expect("remove json");
     let bad_args = ["check", "--since", "no-such-rev-xyz"];
