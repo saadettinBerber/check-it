@@ -213,9 +213,8 @@ fn run_sample_install(env: &DoctorEnv) -> check_it_cli::pipeline::PipelineOutput
 }
 
 #[test]
-fn doctor_install_downloads_verifies_sha256_and_exits_zero() {
+fn execute_doctor_with_sample_jar_downloads_verifies_sha256_and_exits_zero() {
     let env = DoctorEnv::new();
-    env.write_repo_file("pom.xml", "<project/>\n");
     env.install_stub("curl", CURL_STUB);
     let output = run_sample_install(&env);
     assert_eq!(output.exit_code, 0, "{}", output.stderr);
@@ -266,10 +265,8 @@ fn doctor_succeeds_without_curl_in_rust_repo() {
     let out = stdout_str(&output);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_str(&output));
     assert_eq!(stderr_str(&output), "");
-    assert!(
-        out.contains("OK cargo") && out.contains("(none required)"),
-        "{out}"
-    );
+    assert!(out.contains("OK cargo"), "{out}");
+    assert!(out.contains("(none required)"), "{out}");
 }
 
 #[test]
@@ -285,8 +282,6 @@ fn doctor_reports_config_error_on_stderr_only_exit_two() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout_str(&output), "");
     let err = stderr_str(&output);
-    assert!(
-        err.contains(".check-it.yaml") && err.contains(".check-it.json"),
-        "{err}"
-    );
+    assert!(err.contains(".check-it.yaml"), "{err}");
+    assert!(err.contains(".check-it.json"), "{err}");
 }

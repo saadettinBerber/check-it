@@ -140,13 +140,7 @@ fn decodes_mutations_xml_and_deduplicates_no_coverage_warnings() {
 }
 
 #[test]
-fn warns_on_module_without_tests_and_errors_when_report_missing() {
-    assert_warns_without_tests_dir();
-    assert_errors_when_tests_dir_exists_without_report();
-    assert_maven_failure_writes_log();
-}
-
-fn assert_warns_without_tests_dir() {
+fn warns_when_module_lacks_tests_dir_and_report_is_absent() {
     let tmp = TempDir::new().expect("create tempdir");
     let mut ctx = setup_pit_workspace(&tmp);
     ctx.diff_scope = Some(whole_file_scope(&[
@@ -156,13 +150,17 @@ fn assert_warns_without_tests_dir() {
 
     let findings = unwrap_scoped_findings(run_pit(&pit_step(), &ctx, &runner));
 
+    assert_eq!(runner.calls().len(), 1);
+    assert_eq!(runner.calls()[0].program, "mvn");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].tool, "pit");
     assert_eq!(findings[0].rule, "pit");
     assert_eq!(findings[0].severity, Severity::Warning);
+    assert!(findings[0].message.contains("no tests"), "{findings:?}");
 }
 
-fn assert_errors_when_tests_dir_exists_without_report() {
+#[test]
+fn returns_env_error_when_tests_dir_exists_without_report() {
     let tmp = TempDir::new().expect("create tempdir");
     let mut ctx = setup_pit_workspace(&tmp);
     fs::create_dir_all(ctx.workspace_root.join("mod-with-tests/src/test/java")).expect("test dir");
@@ -174,7 +172,8 @@ fn assert_errors_when_tests_dir_exists_without_report() {
     assert_env_error(run_pit(&pit_step(), &ctx, &runner), "pit", "mutations.xml");
 }
 
-fn assert_maven_failure_writes_log() {
+#[test]
+fn writes_java_final_log_when_maven_fails() {
     let tmp = TempDir::new().expect("create tempdir");
     let mut ctx = setup_pit_workspace(&tmp);
     ctx.target_dir = Some(ctx.workspace_root.join("target"));
@@ -185,7 +184,8 @@ fn assert_maven_failure_writes_log() {
     assert_env_error(run_pit(&pit_step(), &ctx, &runner), "pit", "compile boom");
     let log = fs::read_to_string(ctx.workspace_root.join("target/check-it/java-final.log"))
         .expect("read java-final.log");
-    assert!(log.contains("mvn out") && log.contains("compile boom"));
+    assert!(log.contains("mvn out"), "{log}");
+    assert!(log.contains("compile boom"), "{log}");
 }
 
 fn assert_decoded_pit_findings(findings: &[Finding]) {

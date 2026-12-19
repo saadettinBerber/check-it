@@ -215,19 +215,21 @@ fn removes_part_file_and_errors_on_checksum_mismatch_or_curl_failure() {
     let err = install_managed_jar(&TEST_JAR, &dirs.store(), &bad_hash).expect_err("hash err");
     assert!(err.contains("checksum mismatch"), "got: {err}");
     assert!(!dirs.data.join(TEST_JAR.file_name).exists());
-    assert_curl_failure_cases(&dirs);
     assert_no_part_files(&dirs.data);
+    assert_curl_failure_cases(&dirs);
 }
 
 fn assert_curl_failure_cases(dirs: &Dirs) {
     let curl_err = RecordingRunner::returning(command_output(22, "", "404 Not Found"));
     let err = install_managed_jar(&TEST_JAR, &dirs.store(), &curl_err).expect_err("curl err");
     assert!(err.contains("404 Not Found"), "got: {err}");
+    assert_no_part_files(&dirs.data);
     let spawn_err = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
         program: "curl".to_owned(),
     });
     let err2 = install_managed_jar(&TEST_JAR, &dirs.store(), &spawn_err).expect_err("spawn err");
     assert!(err2.contains("curl"), "got: {err2}");
+    assert_no_part_files(&dirs.data);
 }
 
 #[test]
@@ -269,27 +271,38 @@ fn assert_healthy_without_curl(dirs: &Dirs, req: &DoctorRequest, runner: &Record
 }
 
 #[test]
-fn doctor_install_mode_repairs_missing_jars_and_all_mode_checks_every_jar() {
+fn doctor_install_requires_curl_when_jar_is_missing() {
     let dirs = Dirs::new();
     let mut req = base_request(&dirs, vec![TEST_JAR]);
     req.install = true;
     let no_curl = run_doctor(&req, &curl_writing(VALID_BYTES), find_only(&["java"]));
-    assert!(!no_curl.is_healthy() && no_curl.curl_missing);
+    assert!(!no_curl.is_healthy());
+    assert!(no_curl.curl_missing);
     assert!(no_curl.error_summary().iter().any(|m| m.contains("curl")));
+}
+
+#[test]
+fn doctor_install_repairs_missing_jar_with_curl() {
+    let dirs = Dirs::new();
+    let mut req = base_request(&dirs, vec![TEST_JAR]);
+    req.install = true;
     let repaired = run_doctor(
         &req,
         &curl_writing(VALID_BYTES),
         find_only(&["java", "curl"]),
     );
-    assert!(repaired.is_healthy() && repaired.jars[0].installed);
-    assert_check_all_lists_catalog(&dirs);
+    assert!(repaired.is_healthy());
+    assert!(repaired.jars[0].installed);
 }
 
-fn assert_check_all_lists_catalog(dirs: &Dirs) {
-    let mut req = base_request(dirs, Vec::new());
+#[test]
+fn doctor_all_mode_checks_entire_catalog() {
+    let dirs = Dirs::new();
+    let mut req = base_request(&dirs, Vec::new());
     req.check_all = true;
     let runner = RecordingRunner::returning(command_output(0, "", ""));
     let report = run_doctor(&req, &runner, find_only(&["java"]));
     assert_eq!(report.jars.len(), MANAGED_JARS.len());
-    assert!(!report.curl_missing && !report.is_healthy());
+    assert!(!report.curl_missing);
+    assert!(!report.is_healthy());
 }

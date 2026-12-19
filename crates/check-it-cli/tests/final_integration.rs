@@ -259,21 +259,22 @@ fn final_runs_rust_final_and_logs_surviving_mutants_as_warnings() {
             .expect("read log")
             .contains("cargo-mutants")
     );
-    assert_strict_rust_final(&env, &missed);
 }
 
-fn assert_strict_rust_final(env: &FinalEnv, missed: &Path) {
+#[test]
+fn final_strict_promotes_surviving_mutants_and_skips_warning_log() {
+    let (env, missed) = setup_rust_feature_repo();
     let strict = env
         .command()
         .args(["final", "--strict"])
-        .env("STUB_MISSED_FILE", missed)
+        .env("STUB_MISSED_FILE", &missed)
         .output()
         .expect("run final --strict");
     assert_eq!(strict.status.code(), Some(1), "{}", stderr_str(&strict));
     assert_eq!(stderr_str(&strict), "");
     assert!(stdout_str(&strict).contains("WARNING [cargo-mutants]"));
     let logs = list_log_files(&env.repo.join("target/check-it-warnings"));
-    assert_eq!(logs.len(), 1, "--strict must not write a new warning log");
+    assert!(logs.is_empty(), "--strict must not write a warning log");
 }
 
 fn setup_java_feature_repo() -> FinalEnv {

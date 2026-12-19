@@ -59,7 +59,8 @@ fn returns_env_error_and_writes_log_when_baseline_tests_fail() {
     assert_env_error(outcome, "cargo-mutants", "test failed");
     assert_eq!(runner.calls().len(), 1);
     let log = read_log(&ctx, "rust-final.log");
-    assert!(log.contains("running 1 test") && log.contains("test failed"));
+    assert!(log.contains("running 1 test"), "{log}");
+    assert!(log.contains("test failed"), "{log}");
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn builds_synthetic_untracked_diff_without_dev_null() {
 }
 
 #[test]
-fn handles_mutants_exit_codes_zero_two_three_and_failures() {
+fn treats_mutants_exit_codes_zero_two_three_as_non_fatal() {
     for code in [0, 2, 3] {
         let tmp = TempDir::new().expect("create tempdir");
         let ctx = setup_workspace(&tmp, None);
@@ -93,25 +94,26 @@ fn handles_mutants_exit_codes_zero_two_three_and_failures() {
             "expected empty findings on exit {code}"
         );
     }
-    assert_mutants_failure_writes_log(4, "mutants crashed");
 }
 
-fn assert_mutants_failure_writes_log(exit_code: i32, stderr: &str) {
+#[test]
+fn returns_env_error_and_logs_both_streams_on_mutants_fatal_exit() {
     let tmp = TempDir::new().expect("create tempdir");
     let ctx = setup_workspace(&tmp, None);
-    let stderr_owned = stderr.to_owned();
     let runner = RecordingRunner::with_fn(move |spec| {
         if is_mutants_call(spec) {
-            return Ok(command_output(exit_code, "out detail", &stderr_owned));
+            return Ok(command_output(4, "out detail", "mutants crashed"));
         }
         Ok(default_non_mutants_response(spec))
     });
     assert_env_error(
         run_cargo_mutants(&mutants_step(), &ctx, &runner),
         "cargo-mutants",
-        stderr,
+        "mutants crashed",
     );
-    assert!(read_log(&ctx, "rust-final.log").contains("out detail"));
+    let log = read_log(&ctx, "rust-final.log");
+    assert!(log.contains("out detail"), "{log}");
+    assert!(log.contains("mutants crashed"), "{log}");
 }
 
 fn setup_workspace(tmp: &TempDir, diff_base: Option<&str>) -> AdapterContext {

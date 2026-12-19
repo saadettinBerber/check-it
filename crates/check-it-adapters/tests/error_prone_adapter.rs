@@ -160,8 +160,23 @@ fn assert_maven_and_javac_calls(calls: &[CommandSpec]) {
     assert!(mvn_args.contains(&"mod-a,mod-b".to_owned()));
     assert!(mvn_args.contains(&"process-test-classes".to_owned()));
     assert!(mvn_args.contains(&"dependency:build-classpath".to_owned()));
-    assert_eq!(calls[1].program, "javac");
-    assert_eq!(calls[2].program, "javac");
+    assert_module_javac_call(&calls[1], "A.java", "B.java");
+    assert_module_javac_call(&calls[2], "B.java", "A.java");
+}
+
+fn assert_module_javac_call(spec: &CommandSpec, expected: &str, excluded: &str) {
+    assert_eq!(spec.program, "javac");
+    let args = args_of(spec);
+    assert!(args.iter().any(|arg| arg.ends_with(expected)), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.ends_with(excluded)), "{args:?}");
+    assert!(
+        !args.iter().any(|arg| arg.ends_with("package-info.java")),
+        "{args:?}"
+    );
+    assert!(
+        !args.iter().any(|arg| arg.ends_with("module-info.java")),
+        "{args:?}"
+    );
 }
 
 fn assert_jdk_flags_and_joined_paths(spec: &CommandSpec, ctx: &AdapterContext) {

@@ -82,7 +82,7 @@ fn executes_java_builtin_steps_through_executor() {
 }
 
 #[test]
-fn runs_format_pass_only_for_format_steps() {
+fn run_format_pass_applies_formatters_regardless_of_ctx_mode() {
     let tmp = TempDir::new().expect("create tempdir");
     let mut ctx = setup_java_fixture(&tmp);
     ctx.format_mode = FormatMode::CheckOnly;
@@ -249,10 +249,9 @@ fn assert_java_programs_invoked(calls: &[CommandSpec]) {
         has_arg_containing(spec, "checkstyle") && spec.args.iter().any(|arg| arg == "-c")
     });
     let has_lod = calls.iter().any(|spec| spec.program == "law-of-demeter");
-    assert!(
-        has_fmt && has_cs && has_lod,
-        "missing java adapter calls: {calls:?}"
-    );
+    assert!(has_fmt, "missing google-java-format call: {calls:?}");
+    assert!(has_cs, "missing checkstyle call: {calls:?}");
+    assert!(has_lod, "missing law-of-demeter call: {calls:?}");
 }
 
 fn assert_only_format_apply_calls(calls: &[CommandSpec]) {
@@ -433,8 +432,7 @@ fn assert_final_programs_invoked(calls: &[CommandSpec]) {
     let has_cargo = calls.iter().any(|spec| spec.program == "cargo");
     let has_mvn = calls.iter().any(|spec| spec.program == "mvn");
     let has_javac = calls.iter().any(|spec| spec.program == "javac");
-    assert!(
-        has_cargo && has_mvn && has_javac,
-        "missing final calls: {calls:?}"
-    );
+    assert!(has_cargo, "missing cargo call: {calls:?}");
+    assert!(has_mvn, "missing mvn call: {calls:?}");
+    assert!(has_javac, "missing javac call: {calls:?}");
 }

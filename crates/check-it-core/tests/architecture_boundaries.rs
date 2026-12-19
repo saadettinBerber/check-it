@@ -80,11 +80,34 @@ fn workspace_dag_flows_one_direction() {
 
 fn collect_token_violations(path: &Path, violations: &mut Vec<String>) {
     let source = fs::read_to_string(path).expect("read rust source");
+    assert_cfg_test_only_at_tail(path, &source);
     let prod = strip_cfg_test_tail(&source).to_ascii_lowercase();
     for token in FORBIDDEN_CORE_TOKENS {
         if prod.contains(&token.to_ascii_lowercase()) {
             violations.push(format!("{}: {token}", path.display()));
         }
+    }
+}
+
+fn assert_cfg_test_only_at_tail(path: &Path, source: &str) {
+    let hits: Vec<usize> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with("#[cfg(test)]"))
+        .map(|(idx, _)| idx + 1)
+        .collect();
+    assert!(
+        hits.len() <= 1,
+        "{} has multiple #[cfg(test)] blocks at lines {hits:?}",
+        path.display()
+    );
+    if let Some(&first) = hits.first() {
+        let next = source.lines().nth(first).unwrap_or_default().trim_start();
+        assert!(
+            next.starts_with("mod tests"),
+            "{}: #[cfg(test)] at line {first} must guard trailing `mod tests`",
+            path.display()
+        );
     }
 }
 
