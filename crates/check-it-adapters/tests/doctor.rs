@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use check_it_adapters::doctor::{
-    DoctorRequest, JarHealth, install_managed_jar, run_doctor, verify_managed_jar,
+    DoctorRequest, JarHealth, JarStore, install_managed_jar, run_doctor, verify_managed_jar,
 };
 use check_it_adapters::tool_catalog::{MANAGED_JARS, ManagedJar};
 use check_it_platform::{CommandSpec, PlatformError};
@@ -29,25 +29,42 @@ struct Dirs {
     data: PathBuf,
     legacy: PathBuf,
     env_file: PathBuf,
+    empty_env: BTreeMap<String, String>,
+    override_env: BTreeMap<String, String>,
 }
 
 impl Dirs {
     fn new() -> Self {
         let tmp = TempDir::new().expect("tempdir");
-        let data = tmp.path().join("data");
-        let legacy = tmp.path().join("legacy");
         let env_file = tmp.path().join("override/sample.jar");
+        let override_env = BTreeMap::from([(
+            TEST_JAR.env_key.to_owned(),
+            env_file.to_string_lossy().into_owned(),
+        )]);
         Self {
-            _tmp: tmp,
-            data,
-            legacy,
+            data: tmp.path().join("data"),
+            legacy: tmp.path().join("legacy"),
             env_file,
+            empty_env: BTreeMap::new(),
+            override_env,
+            _tmp: tmp,
         }
     }
 
-    fn env_map(&self) -> BTreeMap<String, String> {
-        let value = self.env_file.to_string_lossy().into_owned();
-        BTreeMap::from([(TEST_JAR.env_key.to_owned(), value)])
+    fn store(&self) -> JarStore<'_> {
+        JarStore {
+            data_dir: &self.data,
+            legacy_dir: Some(&self.legacy),
+            step_env: &self.empty_env,
+        }
+    }
+
+    fn override_store(&self) -> JarStore<'_> {
+        JarStore {
+            data_dir: &self.data,
+            legacy_dir: Some(&self.legacy),
+            step_env: &self.override_env,
+        }
     }
 }
 
@@ -60,8 +77,7 @@ fn write_bytes(path: &Path, bytes: &[u8]) {
 
 fn curl_writing(payload: &'static [u8]) -> RecordingRunner {
     RecordingRunner::with_fn(move |spec| {
-        let out = output_arg(spec);
-        fs::write(&out, payload).expect("write downloaded part");
+        fs::write(output_arg(spec), payload).expect("write downloaded part");
         Ok(command_output(0, "", ""))
     })
 }
@@ -80,7 +96,7 @@ fn assert_no_part_files(dir: &Path) {
         let name = entry.expect("entry").file_name();
         assert!(
             !name.to_string_lossy().ends_with(".part"),
-            "unexpected leftover part file: {name:?}"
+            "leftover: {name:?}"
         );
     }
 }
@@ -108,64 +124,56 @@ fn find_only(present: &'static [&'static str]) -> impl Fn(&str) -> Option<PathBu
 #[test]
 fn verifies_managed_jar_in_env_data_dir_legacy_dir_missing_and_mismatch() {
     let dirs = Dirs::new();
-    let empty = BTreeMap::new();
     let legacy_jar = dirs.legacy.join(TEST_JAR.file_name);
     let data_jar = dirs.data.join(TEST_JAR.file_name);
-    let env = dirs.env_map();
     assert_eq!(
-        verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty),
+        verify_managed_jar(&TEST_JAR, &dirs.store()),
         JarHealth::Missing
     );
     write_bytes(&legacy_jar, VALID_BYTES);
     assert_eq!(
-        verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty),
-        JarHealth::PresentLegacy {
-            path: legacy_jar.clone()
-        }
+        verify_managed_jar(&TEST_JAR, &dirs.store()),
+        JarHealth::PresentLegacy { path: legacy_jar }
     );
-    write_bytes(&data_jar, b"bad");
+    assert_data_and_override_states(&dirs, &data_jar);
+}
+
+fn assert_data_and_override_states(dirs: &Dirs, data_jar: &Path) {
+    write_bytes(data_jar, b"bad");
+    let bad = verify_managed_jar(&TEST_JAR, &dirs.store());
+    assert!(matches!(bad, JarHealth::ChecksumMismatch { ref path, .. } if path == data_jar));
+    write_bytes(data_jar, VALID_BYTES);
+    let expected = JarHealth::PresentData {
+        path: data_jar.to_path_buf(),
+    };
+    assert_eq!(verify_managed_jar(&TEST_JAR, &dirs.store()), expected);
+    assert_override_states(dirs);
+}
+
+fn assert_override_states(dirs: &Dirs) {
+    let invalid = verify_managed_jar(&TEST_JAR, &dirs.override_store());
     assert!(
-        matches!(verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty), JarHealth::ChecksumMismatch { ref path, .. } if path == &data_jar)
-    );
-    write_bytes(&data_jar, VALID_BYTES);
-    assert_eq!(
-        verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty),
-        JarHealth::PresentData { path: data_jar }
-    );
-    assert!(
-        matches!(verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &env), JarHealth::EnvOverrideInvalid { ref path, .. } if path == &dirs.env_file)
+        matches!(invalid, JarHealth::EnvOverrideInvalid { ref path, .. } if path == &dirs.env_file)
     );
     write_bytes(&dirs.env_file, VALID_BYTES);
-    assert_eq!(
-        verify_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &env),
-        JarHealth::EnvOverrideValid {
-            path: dirs.env_file
-        }
-    );
+    let valid = JarHealth::EnvOverrideValid {
+        path: dirs.env_file.clone(),
+    };
+    assert_eq!(verify_managed_jar(&TEST_JAR, &dirs.override_store()), valid);
 }
 
 #[test]
 fn skips_download_when_managed_jar_already_valid() {
     let dirs = Dirs::new();
     let runner = RecordingRunner::returning(command_output(0, "", ""));
-    let empty = BTreeMap::new();
     write_bytes(&dirs.legacy.join(TEST_JAR.file_name), VALID_BYTES);
-    let legacy = install_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty, &runner)
-        .expect("legacy ok");
+    let legacy = install_managed_jar(&TEST_JAR, &dirs.store(), &runner).expect("legacy");
     assert!(matches!(legacy, JarHealth::PresentLegacy { .. }));
     write_bytes(&dirs.data.join(TEST_JAR.file_name), VALID_BYTES);
-    let data = install_managed_jar(&TEST_JAR, &dirs.data, Some(&dirs.legacy), &empty, &runner)
-        .expect("data ok");
+    let data = install_managed_jar(&TEST_JAR, &dirs.store(), &runner).expect("data");
     assert!(matches!(data, JarHealth::PresentData { .. }));
     write_bytes(&dirs.env_file, VALID_BYTES);
-    let env_ok = install_managed_jar(
-        &TEST_JAR,
-        &dirs.data,
-        Some(&dirs.legacy),
-        &dirs.env_map(),
-        &runner,
-    )
-    .expect("env ok");
+    let env_ok = install_managed_jar(&TEST_JAR, &dirs.override_store(), &runner).expect("env");
     assert!(matches!(env_ok, JarHealth::EnvOverrideValid { .. }));
     assert!(runner.calls().is_empty());
 }
@@ -175,14 +183,11 @@ fn downloads_verifies_and_atomically_renames_missing_or_corrupt_jar() {
     let dirs = Dirs::new();
     let runner = curl_writing(VALID_BYTES);
     let dest = dirs.data.join(TEST_JAR.file_name);
-    let empty = BTreeMap::new();
-    let first =
-        install_managed_jar(&TEST_JAR, &dirs.data, None, &empty, &runner).expect("install missing");
+    let first = install_managed_jar(&TEST_JAR, &dirs.store(), &runner).expect("install");
     assert_eq!(first, JarHealth::PresentData { path: dest.clone() });
     assert_eq!(fs::read(&dest).expect("read"), VALID_BYTES);
     write_bytes(&dest, b"corrupt");
-    let second =
-        install_managed_jar(&TEST_JAR, &dirs.data, None, &empty, &runner).expect("repair corrupt");
+    let second = install_managed_jar(&TEST_JAR, &dirs.store(), &runner).expect("repair");
     assert_eq!(second, JarHealth::PresentData { path: dest.clone() });
     assert_eq!(fs::read(&dest).expect("read repaired"), VALID_BYTES);
     assert_no_part_files(&dirs.data);
@@ -206,24 +211,23 @@ fn assert_curl_flags(spec: &CommandSpec, data_dir: &Path) {
 #[test]
 fn removes_part_file_and_errors_on_checksum_mismatch_or_curl_failure() {
     let dirs = Dirs::new();
-    let empty = BTreeMap::new();
     let bad_hash = curl_writing(b"tampered");
-    let err =
-        install_managed_jar(&TEST_JAR, &dirs.data, None, &empty, &bad_hash).expect_err("hash err");
+    let err = install_managed_jar(&TEST_JAR, &dirs.store(), &bad_hash).expect_err("hash err");
     assert!(err.contains("checksum mismatch"), "got: {err}");
     assert!(!dirs.data.join(TEST_JAR.file_name).exists());
+    assert_curl_failure_cases(&dirs);
     assert_no_part_files(&dirs.data);
+}
+
+fn assert_curl_failure_cases(dirs: &Dirs) {
     let curl_err = RecordingRunner::returning(command_output(22, "", "404 Not Found"));
-    let err2 =
-        install_managed_jar(&TEST_JAR, &dirs.data, None, &empty, &curl_err).expect_err("curl err");
-    assert!(err2.contains("404 Not Found"), "got: {err2}");
+    let err = install_managed_jar(&TEST_JAR, &dirs.store(), &curl_err).expect_err("curl err");
+    assert!(err.contains("404 Not Found"), "got: {err}");
     let spawn_err = RecordingRunner::failing(|| PlatformError::SpawnNotFound {
         program: "curl".to_owned(),
     });
-    let err3 = install_managed_jar(&TEST_JAR, &dirs.data, None, &empty, &spawn_err)
-        .expect_err("spawn err");
-    assert!(err3.contains("curl"), "got: {err3}");
-    assert_no_part_files(&dirs.data);
+    let err2 = install_managed_jar(&TEST_JAR, &dirs.store(), &spawn_err).expect_err("spawn err");
+    assert!(err2.contains("curl"), "got: {err2}");
 }
 
 #[test]
@@ -231,8 +235,8 @@ fn rejects_corrupt_env_override_without_silent_data_dir_install() {
     let dirs = Dirs::new();
     write_bytes(&dirs.env_file, b"corrupt-override");
     let runner = curl_writing(VALID_BYTES);
-    let err = install_managed_jar(&TEST_JAR, &dirs.data, None, &dirs.env_map(), &runner)
-        .expect_err("override err");
+    let err =
+        install_managed_jar(&TEST_JAR, &dirs.override_store(), &runner).expect_err("override err");
     assert!(err.contains(TEST_JAR.env_key), "got: {err}");
     assert!(runner.calls().is_empty());
     assert!(!dirs.data.join(TEST_JAR.file_name).exists());
@@ -243,56 +247,49 @@ fn doctor_reports_healthy_only_when_required_tools_and_jars_pass() {
     let dirs = Dirs::new();
     let runner = RecordingRunner::returning(command_output(0, "", ""));
     let req = base_request(&dirs, vec![TEST_JAR]);
-    let missing_all = run_doctor(&req, &runner, find_only(&[]));
-    assert!(!missing_all.is_healthy());
-    assert!(!missing_all.curl_missing);
+    let missing = run_doctor(&req, &runner, find_only(&[]));
+    assert!(!missing.is_healthy());
+    assert!(!missing.curl_missing);
+    assert!(missing.error_summary().iter().any(|m| m.contains("java")));
     assert!(
-        missing_all
-            .error_summary()
-            .iter()
-            .any(|m| m.contains("java"))
-    );
-    assert!(
-        missing_all
+        missing
             .error_summary()
             .iter()
             .any(|m| m.contains(TEST_JAR.file_name))
     );
+    assert_healthy_without_curl(&dirs, &req, &runner);
+}
+
+fn assert_healthy_without_curl(dirs: &Dirs, req: &DoctorRequest, runner: &RecordingRunner) {
     write_bytes(&dirs.data.join(TEST_JAR.file_name), VALID_BYTES);
-    let healthy_no_curl = run_doctor(&req, &runner, find_only(&["java"]));
-    assert!(healthy_no_curl.is_healthy());
-    assert!(!healthy_no_curl.curl_missing);
-    assert!(healthy_no_curl.error_summary().is_empty());
+    let healthy = run_doctor(req, runner, find_only(&["java"]));
+    assert!(healthy.is_healthy());
+    assert!(!healthy.curl_missing);
+    assert!(healthy.error_summary().is_empty());
 }
 
 #[test]
 fn doctor_install_mode_repairs_missing_jars_and_all_mode_checks_every_jar() {
     let dirs = Dirs::new();
-    let mut install_req = base_request(&dirs, vec![TEST_JAR]);
-    install_req.install = true;
-    let no_curl = run_doctor(
-        &install_req,
-        &curl_writing(VALID_BYTES),
-        find_only(&["java"]),
-    );
-    assert!(!no_curl.is_healthy());
-    assert!(no_curl.curl_missing);
+    let mut req = base_request(&dirs, vec![TEST_JAR]);
+    req.install = true;
+    let no_curl = run_doctor(&req, &curl_writing(VALID_BYTES), find_only(&["java"]));
+    assert!(!no_curl.is_healthy() && no_curl.curl_missing);
     assert!(no_curl.error_summary().iter().any(|m| m.contains("curl")));
     let repaired = run_doctor(
-        &install_req,
+        &req,
         &curl_writing(VALID_BYTES),
         find_only(&["java", "curl"]),
     );
-    assert!(repaired.is_healthy());
-    assert!(repaired.jars[0].installed);
-    let mut all_req = base_request(&dirs, Vec::new());
-    all_req.check_all = true;
-    let all_report = run_doctor(
-        &all_req,
-        &RecordingRunner::returning(command_output(0, "", "")),
-        find_only(&["java"]),
-    );
-    assert_eq!(all_report.jars.len(), MANAGED_JARS.len());
-    assert!(!all_report.curl_missing);
-    assert!(!all_report.is_healthy());
+    assert!(repaired.is_healthy() && repaired.jars[0].installed);
+    assert_check_all_lists_catalog(&dirs);
+}
+
+fn assert_check_all_lists_catalog(dirs: &Dirs) {
+    let mut req = base_request(dirs, Vec::new());
+    req.check_all = true;
+    let runner = RecordingRunner::returning(command_output(0, "", ""));
+    let report = run_doctor(&req, &runner, find_only(&["java"]));
+    assert_eq!(report.jars.len(), MANAGED_JARS.len());
+    assert!(!report.curl_missing && !report.is_healthy());
 }
