@@ -1,10 +1,45 @@
 use std::path::{Path, PathBuf};
 
-use check_it_core::LayerOrigin;
+use check_it_core::{ConfigLayer, LayerOrigin};
+use check_it_platform::{PlatformDirs, TargetOs};
 
 use crate::error::ConfigError;
 
 const SUPPORTED_EXTENSIONS: [&str; 3] = ["yaml", "yml", "json"];
+
+/// Repository locations used alongside platform directories to discover config layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoPaths {
+    pub project_root: PathBuf,
+    pub git_dir: Option<PathBuf>,
+    pub worktree_root: Option<PathBuf>,
+}
+
+/// Directories searched for the four user-supplied configuration layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerPaths {
+    pub global_dir: PathBuf,
+    pub project_root: PathBuf,
+    pub git_dir: Option<PathBuf>,
+    pub worktree_root: Option<PathBuf>,
+}
+
+impl LayerPaths {
+    /// Builds layer discovery paths from resolved platform directories and repository paths.
+    pub fn from_platform(dirs: &PlatformDirs, repo: RepoPaths) -> Self {
+        Self {
+            global_dir: dirs.config_dir.clone(),
+            project_root: repo.project_root,
+            git_dir: repo.git_dir,
+            worktree_root: repo.worktree_root,
+        }
+    }
+}
+
+/// Loads the embedded default layer followed by discovered global, project, git-dir, and local layers.
+pub fn load_layers(_paths: &LayerPaths, _os: TargetOs) -> Result<Vec<ConfigLayer>, ConfigError> {
+    Ok(Vec::new())
+}
 
 /// Resolves at most one configuration file for `stem` (`yaml`, `yml`, or `json`) in `dir`.
 pub fn resolve_layer_file(

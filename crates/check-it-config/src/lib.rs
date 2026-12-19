@@ -5,6 +5,6 @@ mod error;
 mod schema;
 mod validate;
 
-pub use discovery::resolve_layer_file;
+pub use discovery::{LayerPaths, RepoPaths, load_layers, resolve_layer_file};
 pub use error::ConfigError;
 pub use schema::{ConfigFormat, LayerContext, SCHEMA_VERSION, parse_layer_str};
