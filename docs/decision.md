@@ -1,0 +1,73 @@
+# check-it geliştirme kararları
+
+**Hedef dal** `main`
+
+**Geliştirme dili** Rust
+
+**20 Aralık 2026** · Bağımsız plan incelemesinin (`rust-plan-review`) kabul edilen 13 bulgusu ve kullanıcı kararları uygulandı; Faz 1 kısa iş planları (`D1`–`D7`) ile refactor brief'leri (`R1`–`R3`) hazırlandı. Kullanıcı onayı bekleniyor; kod ve `git init` başlatılmadı.
+
+## Kaynaklar
+
+| Kaynak | Erişim | Konum |
+|---|---|---|
+| Proje kuralları | Markdown | [AGENTS.md](../AGENTS.md) |
+| Mimari tasarım | Markdown | [architecture.md](architecture.md) |
+| Proje sözlüğü | Markdown | [DICTIONARY.md](DICTIONARY.md) |
+| Araştırma bulguları | Markdown | [research.md](plans/research.md) |
+| Kodlama ilkeleri | Bilgi bankası (`kb`) | `coding-principles` (`kb coding-principles`) |
+| *Effective Rust* | Kitap ve denetim | Kitap maddeleri (ör. Item 25–26) ve değişen kodda `rust-check` |
+| `rust-development` | Proje dışı rehber | `docs/clean-code.md`, `docs/google-rust.md`, `docs/proje-yapisi.md` |
+| Mevcut referans betikler | Git (`origin/main`) | `my-setup` (`bin/java-check`, `bin/java-final`, `bin/rust-check`, `bin/rust-final`, `rust/clippy.toml`) |
+
+## Geliştirme standartları
+
+| Karar | Seçim |
+|---|---|
+| Yolculuk biçimi | Kısa (her iş için `docs/plans/D<n>-saadettinBerber.md` bağlı) |
+| Geliştirme modeli | Ardışık Red ve Green (TDD) |
+| Ajan kullanımı | İş başına ajan (bağımsız paralel işlerde ayrı worktree ve ayrı ajan) |
+| Çalışma düzeni | Bağımsız crate'ler `paralel worktree` (`D2-saadettinBerber`+`D3-saadettinBerber` ve `D4-saadettinBerber`+`D5-saadettinBerber` paralel); bağımlı işler sıralı |
+| Dal ve worktree adları | Açık ve konuya özel (`feat/...`, `fix/...`, `refactor/...`); kullanıcı adı yer almaz (`AGENTS.md` kuralı öncelikli) |
+| Çatışma çözümü | `dur ve bildir` |
+| Refactoring | Zorunlu planlı noktalar (`R1`, `R2`, `R3`) — her iş bir `R<n>` noktasına bağlıdır |
+| Green denetimi | Etkilenen testler + `rust-check` + `cargo tree -p check-it-core --edges normal` (sıfır dış bağımlılık) + depo kökünde `cargo check --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` |
+| Refactor denetimi | `rust-check --class` / `rust-check --since <taban>` (gerekirse `--strict`) + `cargo tree -p check-it-core --edges normal` + tüm workspace testleri ve 4 zorunlu kontrol |
+| Belgesiz okuma | `R3 sonrasında` Faz 1 test okunurluğu (`clean-code-test-readability`) |
+| Final | Uygulanmayacak (kullanıcı kararı, 20 Aralık 2026) |
+| Mutation testing | Uygulanmayacak (kullanıcı kararı, 20 Aralık 2026) |
+
+## Yapılacak işler
+
+| İş | Kabul koşulu | Durum |
+|---|---|---|
+| [`D1-saadettinBerber`](plans/D1-saadettinBerber.md) — Workspace ve 6 crate iskeleti | `Cargo.toml` (`edition = "2024"`, `resolver = "3"`, `publish = false`), 6 crate iskeleti (`check-it-core` sıfır dış bağımlılık), `[[bin]] name = "check-it"`, `.gitignore` ve `Cargo.lock` (`serde_yaml_ng` dahil) hazırlanır; `cargo tree -p check-it-core --edges normal` ve 4 zorunlu kontrol yeşil geçer. | Bekliyor |
+| [`D2-saadettinBerber`](plans/D2-saadettinBerber.md) — `check-it-core`: saf çekirdek model | OS'siz `ConfigLayer`/`EffectiveConfig` birleştirme (`kind` değişim reddi, `EnvPatch::Set`/`Remove`), `StepKind`/`StepSpec`/`FlowSpec`/`ExecutionPlan` (`diff_scoped`), `LineRange`/`Location`/`DiffScope` filtreleme, açık kural çifti tabanlı gölgeleme/tekilleştirme/biçim indirgeme, `Report`/`FileGroup`/`--strict`/`ExitOutcome` (`0`/`1`/`2`) ve ayrık `WarningLogEntry`/`PrunePlan` saf birim testleriyle (`#[cfg(test)] mod tests`) doğrulanır. | Bekliyor |
+| [`D3-saadettinBerber`](plans/D3-saadettinBerber.md) — `check-it-platform`: platform sınırı | Yol normalizasyonu (`/` + Windows `\\?\` önek temizliği + kanonik/sözcüksel fallback), `TargetOs` + `PlatformDirs::for_os_with_overrides`, `PATH` zenginleştirme + `.exe`/`.cmd`/`.bat` keşfi, `CommandRunner: Send + Sync` ve `SystemCommandRunner` (`argv`/`sh -c`/`cmd /C`, süreç-bazlı `Command::env`, `SpawnNotFound`, `TerminatedBySignal`) birim ve çapraz-OS mantık testleriyle doğrulanır. | Bekliyor |
+| [`D4-saadettinBerber`](plans/D4-saadettinBerber.md) — `check-it-git`: Git diff ve worktree | Unified diff `-U0 --relative` ayrıştırma (saf silme `(start, start+1)` ve `+++ b/` sondaki `\t` temizliği), repo/worktree kökü, izlenmeyen dosyalar, `merge-base`, boş repo (unborn `HEAD` → izlenmeyen dosyalar yeni), geçersiz `--since` ve git dışı dizin tipli hataları birim + geçici yerel git/`git worktree add` entegrasyon testleriyle (`tests/`) doğrulanır. | Bekliyor |
+| [`D5-saadettinBerber`](plans/D5-saadettinBerber.md) — `check-it-config`: YAML/JSON ve 4 katman | YAML/JSON ayrıştırma, katman başına en fazla 1 dosya (`.yaml`/`.yml`/`.json` çakışma reddi), `schema_version = 1`, `#[serde(deny_unknown_fields)]`, `StepKind` (`builtin`/`custom` — `argv`/`shell`), `working_dir` mutlak yol/`..` kaçış reddi ve 4 katmanlı keşif (Global → Proje → `<git-dir>/check-it.yaml` → `<worktree>/.check-it.local.yaml`) ile **katman bazında** `os.<aktif_os>` düzleştirmesi (`TargetOs`) birim + geçici dizin testleriyle (`tests/`) doğrulanır. | Bekliyor |
+| [`D6-saadettinBerber`](plans/D6-saadettinBerber.md) — `check-it-adapters`: Rust ve `custom` adaptörleri | `rustfmt` diff ayrıştırma/dosya başına indirgeme, `clippy` JSON (`too_many_lines` `5..=20` WARN / `>20` ERROR, test/bench muafiyeti, dize/yorum farkındalı `item_end`, derleme hatası → `2`), gömülü `clippy.toml` varsayılanları (`my-setup` `origin/main:rust/clippy.toml`) + idempotent/benzersiz geçici atomik `rename` (`Command::env("CLIPPY_CONF_DIR", ...)`), `custom` `argv`/`shell` çıkış kodu/sinyal eşlemesi ve `std::thread::scope` plan-sıralı paralellik + panik yakalama thread-safe sahte `CommandRunner` ve `tests/fixtures/` ile doğrulanır. | Bekliyor |
+| [`D7-saadettinBerber`](plans/D7-saadettinBerber.md) — `check-it-cli`: CLI ve uçtan uca doğrulama | `[[bin]] name = "check-it"` (`clap`: `check` `--class`/`--since`/`--strict`, `run <akış>`), doğru sıra (config → plan → preflight → diff-kapsamlıysa git → adaptörler → rapor), `stdout`/`stderr` kesin ayrımı, tüm ortam/yapılandırma/I/O hatalarının `stderr` + `ExitCode::from(2)` dönmesi, uyarı günlüğü yazma/her çalışmada 7 gün budama (`CARGO_TARGET_DIR`/`target_directory` → `<git-dir>` → temp), `--strict` altında günlük yazılmaması ve `tests/` altında `CARGO_BIN_EXE_check-it` + geçici git/worktree + stub araç testleri doğrulanır. | Bekliyor |
+
+## Çalışma sırası
+
+| Sıra | İş | Worktree | Ön koşul |
+|---|---|---|---|
+| 1 | `D1-saadettinBerber` | `main` | Plan onaylandı; `git init` ve ilk commit hazır |
+| 2 | `D2-saadettinBerber` | `feat/core-domain` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
+| 2 | `D3-saadettinBerber` | `feat/platform-boundary` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
+| 3 | [`R1`](plans/sub-agent/R1.md) — `D1-saadettinBerber`, `D2-saadettinBerber`, `D3-saadettinBerber` birleşik refactor | `main` | `D2-saadettinBerber` ve `D3-saadettinBerber` `main` dalına birleştirildi |
+| 4 | `D4-saadettinBerber` | `feat/git-diff-scope` | `R1` tamamlandı |
+| 4 | `D5-saadettinBerber` | `feat/config-layers` | `R1` tamamlandı |
+| 5 | [`R2`](plans/sub-agent/R2.md) — `D4-saadettinBerber` ve `D5-saadettinBerber` birleşik refactor | `main` | `D4-saadettinBerber` ve `D5-saadettinBerber` `main` dalına birleştirildi |
+| 6 | `D6-saadettinBerber` | `feat/rust-and-command-adapters` | `R2` tamamlandı |
+| 7 | `D7-saadettinBerber` | `feat/cli-orchestration` | `D6-saadettinBerber` `main` dalına birleştirildi |
+| 8 | [`R3`](plans/sub-agent/R3.md) — `D6-saadettinBerber`, `D7-saadettinBerber` ve Faz 1 uçtan uca refactor + kendi deposunda deneme | `main` | `D7-saadettinBerber` `main` dalına birleştirildi |
+| 9 | Belgesiz okuma — Faz 1 test okunurluğu (`clean-code-test-readability`) | `main` | `R3` tamamlandı |
+
+## Birleştirme kuralları
+
+- **Ortak taban:** Grup 2 (`D2-saadettinBerber`, `D3-saadettinBerber`) `D1-saadettinBerber` commit'inden; Grup 4 (`D4-saadettinBerber`, `D5-saadettinBerber`) `R1` commit'inden ayrılır. Taban commit her grup başlatılmadan önce sabitlenir.
+- **Crate / dosya sahipliği:** Grup 2'de `D2-saadettinBerber` yalnız `crates/check-it-core/**`, `D3-saadettinBerber` yalnız `crates/check-it-platform/**`; Grup 4'te `D4-saadettinBerber` yalnız `crates/check-it-git/**`, `D5-saadettinBerber` yalnız `crates/check-it-config/**` dosyalarına yazar. Ortak kök `Cargo.toml` ve `Cargo.lock` değişikliği gerekirse yalnız `main` birleştirme sahibi uygular.
+- **Birleştirme sırası:** Grup 2'de önce `D2-saadettinBerber`, ardından `D3-saadettinBerber`; Grup 4'te önce `D4-saadettinBerber`, ardından `D5-saadettinBerber` birleştirilir.
+- **Çatışma politikası:** `dur ve bildir` — çakışma oluşursa otomatik karar alınmaz, kullanıcıya raporlanır.
+- **Birleşik doğrulama:** Her birleştirme sonrasında `main` üzerinde `cargo tree -p check-it-core --edges normal` ve 4 zorunlu kontrol (`cargo check --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`) birlikte çalıştırılır; `R1`, `R2` ve `R3` noktalarında kapsamlı refactor kontrolü ve `rust-check --since <taban>` koşulur.
