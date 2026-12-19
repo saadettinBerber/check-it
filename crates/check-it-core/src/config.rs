@@ -249,6 +249,7 @@ mod tests {
         merge_layers,
     };
     use crate::error::CoreError;
+    use crate::finding::ShadowRule;
 
     fn builtin_step(tool: &str, args: &[&str], requires: &[&str]) -> StepLayer {
         StepLayer {
@@ -420,5 +421,55 @@ mod tests {
         StepKind::Builtin {
             tool: tool.to_owned(),
         }
+    }
+
+    fn shadow_rule(error_rule: &str, warning_rule: &str) -> ShadowRule {
+        ShadowRule {
+            error_rule: error_rule.to_owned(),
+            warning_rule: warning_rule.to_owned(),
+        }
+    }
+
+    fn shadow_layer(origin: LayerOrigin, rules: Vec<ShadowRule>) -> ConfigLayer {
+        ConfigLayer {
+            origin,
+            steps: BTreeMap::new(),
+            flows: BTreeMap::new(),
+            shadow_rules: rules,
+            defaults: DefaultsLayer::default(),
+        }
+    }
+
+    #[test]
+    fn appends_and_deduplicates_shadow_rules_across_layers() {
+        let embedded = shadow_layer(
+            LayerOrigin::Embedded,
+            vec![
+                shadow_rule("methodLengthError", "methodLengthWarning"),
+                shadow_rule("statementCountError", "methodLengthWarning"),
+            ],
+        );
+        let project = shadow_layer(
+            LayerOrigin::Project,
+            vec![
+                shadow_rule("methodLengthError", "methodLengthWarning"),
+                shadow_rule("customError", "customWarning"),
+            ],
+        );
+        let local = shadow_layer(
+            LayerOrigin::WorktreeLocal,
+            vec![shadow_rule("customError", "customWarning")],
+        );
+
+        let merged = merge_layers(&[embedded, project, local]).expect("layers should merge");
+
+        assert_eq!(
+            merged.shadow_rules,
+            vec![
+                shadow_rule("methodLengthError", "methodLengthWarning"),
+                shadow_rule("statementCountError", "methodLengthWarning"),
+                shadow_rule("customError", "customWarning"),
+            ]
+        );
     }
 }

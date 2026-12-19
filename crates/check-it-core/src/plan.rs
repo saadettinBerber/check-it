@@ -129,8 +129,11 @@ fn resolve_steps(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
 
-    use super::{FlowGroup, FlowSpec, OutputMode, PlanGroup, RunOptions, ScopeMode, build_plan};
+    use super::{
+        FlowGroup, FlowSpec, FormatMode, OutputMode, PlanGroup, RunOptions, ScopeMode, build_plan,
+    };
     use crate::config::{EffectiveConfig, LayerOrigin, StepKind, StepSpec};
     use crate::error::CoreError;
 
@@ -206,6 +209,8 @@ mod tests {
             flow_name: flow_name.to_owned(),
             scope_mode: ScopeMode::ChangedLines,
             output_mode: OutputMode::Default,
+            format_mode: FormatMode::CheckOnly,
+            max_body: None,
         }
     }
 
@@ -290,5 +295,27 @@ mod tests {
                 flow_name: "missing".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn propagates_format_mode_and_max_body_into_execution_plan() {
+        let config = sample_config(
+            vec![enabled_step("fmt")],
+            vec![("check", scoped_flow(vec![serial(&["fmt"])]))],
+        );
+        let limit = NonZeroUsize::new(15);
+        let options = RunOptions {
+            flow_name: "check".to_owned(),
+            scope_mode: ScopeMode::ChangedLines,
+            output_mode: OutputMode::Default,
+            format_mode: FormatMode::Apply,
+            max_body: limit,
+        };
+
+        let plan = build_plan(&config, &options).expect("plan should build");
+
+        assert_eq!(FormatMode::default(), FormatMode::CheckOnly);
+        assert_eq!(plan.format_mode, FormatMode::Apply);
+        assert_eq!(plan.max_body, limit);
     }
 }

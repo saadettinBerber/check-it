@@ -378,4 +378,21 @@ mod tests {
         assert_eq!(plan.remove, vec!["old.log"]);
         assert_eq!(plan.keep, vec!["exact.log", "fresh.log"]);
     }
+
+    #[test]
+    fn handles_scoped_findings_identically_to_findings() {
+        let outcomes = vec![ToolOutcome::ScopedFindings(vec![
+            err_finding("src/a.rs", 5, "err_scoped"),
+            warn_finding("src/a.rs", 2, "warn_scoped"),
+        ])];
+
+        let report = build_report(&outcomes, 1, OutputMode::Default);
+
+        assert_eq!(report.error_count, 1);
+        assert_eq!(report.warning_count, 1);
+        assert_eq!(report.stdout_groups.len(), 1);
+        assert_eq!(report.stdout_groups[0].findings[0].rule, "err_scoped");
+        assert_eq!(report.log_warnings[0].rule, "warn_scoped");
+        assert_eq!(report.exit_outcome, ExitOutcome::CheckFailure);
+    }
 }
