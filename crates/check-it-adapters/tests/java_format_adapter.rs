@@ -13,7 +13,7 @@ use check_it_platform::{CommandSpec, PlatformError};
 use tempfile::TempDir;
 
 use common::{
-    RecordingRunner, assert_env_error, builtin_step, command_output, context_at,
+    RecordingRunner, args_of, assert_env_error, builtin_step, command_output, context_at,
     unwrap_scoped_findings,
 };
 
@@ -99,6 +99,8 @@ fn passes_replace_flag_in_format_apply_mode() {
     assert_eq!(calls.len(), 1);
     assert_java_exports_and_flags(&calls[0].args, &jar_path);
     assert!(has_flag(&calls[0].args, "--replace"));
+    assert!(!has_flag(&calls[0].args, "--lines"));
+    assert!(args_of(&calls[0]).contains(&"src/main/java/App.java".to_owned()));
 }
 
 #[test]

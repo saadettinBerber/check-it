@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const FORBIDDEN_CORE_TOKENS: [&str; 14] = [
     "std::fs",
@@ -18,8 +18,6 @@ const FORBIDDEN_CORE_TOKENS: [&str; 14] = [
     "linux",
 ];
 
-const FORBIDDEN_PLATFORM_DEPS: [&str; 3] = ["check-it-git", "check-it-config", "check-it-adapters"];
-
 #[test]
 fn core_cargo_toml_has_zero_dependencies() {
     let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -36,17 +34,27 @@ fn core_cargo_toml_has_zero_dependencies() {
 #[test]
 fn core_src_has_no_io_or_process_or_os_or_tool_names() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
     let mut violations = Vec::new();
-    for entry in fs::read_dir(&src_dir).expect("read core src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            collect_token_violations(&path, &mut violations);
-        }
+    for path in files {
+        collect_token_violations(&path, &mut violations);
     }
     assert!(
         violations.is_empty(),
         "forbidden tokens in check-it-core prod code: {violations:?}"
     );
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
 }
 
 #[test]
@@ -96,15 +104,28 @@ fn check_crate_manifest(manifest: &Path, violations: &mut Vec<String>) {
         .and_then(|name| name.to_str())
         .expect("crate directory name");
     let deps = dependency_names(&content);
-    if crate_name != "check-it-cli" && deps.iter().any(|dep| dep == "check-it-cli") {
-        violations.push(format!("{crate_name} depends on check-it-cli"));
-    }
-    if crate_name == "check-it-platform" {
-        for forbidden in FORBIDDEN_PLATFORM_DEPS {
-            if deps.iter().any(|dep| dep == forbidden) {
-                violations.push(format!("{crate_name} depends on {forbidden}"));
-            }
+    let Some(owner_rank) = layer_rank(crate_name) else {
+        violations.push(format!("unclassified workspace crate: {crate_name}"));
+        return;
+    };
+    for dep in deps {
+        if let Some(dep_rank) = layer_rank(&dep)
+            && dep_rank >= owner_rank
+        {
+            violations.push(format!(
+                "{crate_name} (rank {owner_rank}) depends on {dep} (rank {dep_rank})"
+            ));
         }
+    }
+}
+
+fn layer_rank(crate_name: &str) -> Option<u8> {
+    match crate_name {
+        "check-it-core" => Some(0),
+        "check-it-platform" => Some(1),
+        "check-it-git" | "check-it-config" | "check-it-adapters" => Some(2),
+        "check-it-cli" => Some(3),
+        _ => None,
     }
 }
 
@@ -113,7 +134,7 @@ fn dependency_names(toml_text: &str) -> Vec<String> {
     let mut deps = Vec::new();
     for line in toml_text.lines().map(str::trim) {
         if let Some(section) = parse_section_header(line) {
-            in_deps = section == "dependencies" || section == "build-dependencies";
+            in_deps = is_prod_deps_section(section);
             continue;
         }
         if in_deps && let Some(name) = parse_dep_key(line) {
@@ -121,6 +142,13 @@ fn dependency_names(toml_text: &str) -> Vec<String> {
         }
     }
     deps
+}
+
+fn is_prod_deps_section(section: &str) -> bool {
+    section == "dependencies"
+        || section == "build-dependencies"
+        || (section.starts_with("target.")
+            && (section.ends_with(".dependencies") || section.ends_with(".build-dependencies")))
 }
 
 fn parse_section_header(line: &str) -> Option<&str> {

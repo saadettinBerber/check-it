@@ -206,6 +206,7 @@ fn selects_java_check_flow_for_maven_gradle_and_java_source_markers() {
     }
     assert_dir_marker_selects_flow("src/main/java", &java_flow);
     assert_marker_selects_flow(&["Cargo.toml", "pom.xml"], &rust_flow);
+    assert_marker_selects_flow(&[], &rust_flow);
 }
 
 fn parallel_flow(steps: &[&str]) -> FlowSpec {
@@ -236,6 +237,7 @@ fn assert_marker_selects_flow(files: &[&str], expected: &FlowSpec) {
         fixture.write(LayerFile::Project(file), "");
     }
     let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
     assert_eq!(layers[0].flows.get("check"), Some(expected));
 }
 
@@ -243,5 +245,6 @@ fn assert_dir_marker_selects_flow(rel_dir: &str, expected: &FlowSpec) {
     let fixture = TempLayerFixture::new();
     std::fs::create_dir_all(fixture.paths.project_root.join(rel_dir)).expect("create marker dir");
     let layers = load_layers(&fixture.paths, TargetOs::Linux).expect("layers should load");
+    assert_eq!(layers[0].origin, LayerOrigin::Embedded);
     assert_eq!(layers[0].flows.get("check"), Some(expected));
 }

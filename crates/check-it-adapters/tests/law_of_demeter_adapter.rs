@@ -148,6 +148,14 @@ fn prepares_classpath_once_when_missing_and_parses_violations() {
         call_programs(&runner),
         vec!["java", "mvn", "law-of-demeter"]
     );
+    assert_eq!(
+        args_of(&runner.calls()[2]),
+        vec!["--only", "com.acme.Order#total"]
+    );
+    assert_lod_violation(&findings);
+}
+
+fn assert_lod_violation(findings: &[check_it_core::Finding]) {
     assert_eq!(findings.len(), 1);
     let f = &findings[0];
     assert_eq!(

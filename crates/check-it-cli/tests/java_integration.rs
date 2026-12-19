@@ -279,7 +279,10 @@ fn format_flag_recomputes_diff_scope_before_checking() {
         out.contains("betaErr") && !out.contains("alphaErr"),
         "{out}"
     );
-    assert!(stderr_str(&output).is_empty() && env.calls().contains("--replace"));
+    let err = stderr_str(&output);
+    let calls = env.calls();
+    assert!(err.is_empty(), "unexpected stderr: {err}");
+    assert!(calls.contains("--replace"), "missing --replace in: {calls}");
 }
 
 fn run_format_check(env: &JavaTestEnv, fmt_file: &Path, cs_out: &Path) -> Output {
@@ -360,7 +363,7 @@ fn run_with_cs_warning(env: &JavaTestEnv, args: &[&str]) -> Output {
 }
 
 #[test]
-fn java_check_clean_exits_zero_and_strict_prints_warnings_without_log() {
+fn java_check_warnings_only_exits_zero_and_strict_prints_without_log() {
     let env = ready_maven_env();
     edit_alpha_method(&env);
     let log_dir = env.repo.join("target/check-it-warnings");

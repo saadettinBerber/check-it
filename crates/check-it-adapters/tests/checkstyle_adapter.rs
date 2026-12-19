@@ -98,8 +98,16 @@ fn splits_main_and_test_sources_with_embedded_configs_and_max_body() {
     assert!(main_cfg.contains(r#"<property name="max" value="12"/>"#));
     assert!(main_cfg.contains("more than 12 statements"));
     assert!(test_cfg.contains(r#"<property name="id" value="noAssertion"/>"#));
-    assert!(args_of(&calls[0]).contains(&MAIN_FILE.to_owned()));
-    assert!(args_of(&calls[1]).contains(&TEST_FILE.to_owned()));
+    assert_disjoint_source_args(&calls[0], &calls[1]);
+}
+
+fn assert_disjoint_source_args(main_call: &CommandSpec, test_call: &CommandSpec) {
+    let main_args = args_of(main_call);
+    let test_args = args_of(test_call);
+    assert!(main_args.contains(&MAIN_FILE.to_owned()));
+    assert!(!main_args.contains(&TEST_FILE.to_owned()));
+    assert!(test_args.contains(&TEST_FILE.to_owned()));
+    assert!(!test_args.contains(&MAIN_FILE.to_owned()));
 }
 
 #[test]
