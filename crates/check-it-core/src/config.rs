@@ -95,6 +95,9 @@ pub fn merge_layers(layers: &[ConfigLayer]) -> Result<EffectiveConfig, CoreError
     for layer in layers {
         apply_defaults(&mut effective, &layer.defaults);
         apply_flows(&mut effective, &layer.flows);
+        if !layer.shadow_rules.is_empty() {
+            effective.shadow_rules = layer.shadow_rules.clone();
+        }
         for (step_id, patch) in &layer.steps {
             let origin = patch.origin.unwrap_or(layer.origin);
             apply_step_layer(&mut effective.steps, step_id, (patch, origin))?;

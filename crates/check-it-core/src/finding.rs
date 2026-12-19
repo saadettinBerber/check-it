@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use crate::error::CoreError;
@@ -12,6 +12,9 @@ pub struct LineRange {
 
 impl LineRange {
     pub fn new(start: usize, end: usize) -> Result<Self, CoreError> {
+        if start == 0 || end < start {
+            return Err(CoreError::InvalidLineRange { start, end });
+        }
         Ok(Self { start, end })
     }
 
@@ -40,15 +43,19 @@ pub struct Location {
 
 impl Location {
     pub fn new(path: impl Into<String>, line: usize) -> Result<Self, CoreError> {
+        let raw = path.into();
+        let normalized = normalize_path(&raw)?;
+        let line = NonZeroUsize::new(line).ok_or(CoreError::InvalidLine { line })?;
         Ok(Self {
-            path: path.into(),
-            line: NonZeroUsize::new(line),
+            path: normalized,
+            line: Some(line),
         })
     }
 
     pub fn file_level(path: impl Into<String>) -> Result<Self, CoreError> {
+        let raw = path.into();
         Ok(Self {
-            path: path.into(),
+            path: normalize_path(&raw)?,
             line: None,
         })
     }
@@ -79,7 +86,8 @@ impl DiffScope {
     }
 
     pub fn insert(&mut self, path: impl Into<String>, diff: FileDiff) -> Result<(), CoreError> {
-        self.files.insert(path.into(), diff);
+        let raw = path.into();
+        self.files.insert(normalize_path(&raw)?, diff);
         Ok(())
     }
 
@@ -123,22 +131,205 @@ pub struct ShadowRule {
 
 pub fn filter_findings_by_scope(
     findings: &[Finding],
-    _scope: &DiffScope,
-    _scope_mode: ScopeMode,
+    scope: &DiffScope,
+    scope_mode: ScopeMode,
 ) -> Vec<Finding> {
-    findings.to_vec()
+    findings
+        .iter()
+        .filter(|finding| is_in_scope(finding, scope, scope_mode))
+        .cloned()
+        .collect()
 }
 
-pub fn apply_shadow_rules(findings: &[Finding], _rules: &[ShadowRule]) -> Vec<Finding> {
-    findings.to_vec()
+pub fn apply_shadow_rules(findings: &[Finding], rules: &[ShadowRule]) -> Vec<Finding> {
+    let error_keys: BTreeSet<(&str, Option<usize>, &str)> = findings
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .map(|finding| {
+            (
+                finding.location.path(),
+                finding.location.line(),
+                finding.rule.as_str(),
+            )
+        })
+        .collect();
+    findings
+        .iter()
+        .filter(|finding| !is_shadowed(finding, rules, &error_keys))
+        .cloned()
+        .collect()
 }
 
 pub fn deduplicate_findings(findings: &[Finding]) -> Vec<Finding> {
-    findings.to_vec()
+    let mut seen = BTreeSet::new();
+    findings
+        .iter()
+        .filter(|finding| seen.insert(finding_key(finding)))
+        .cloned()
+        .collect()
 }
 
 pub fn collapse_format_findings(findings: &[Finding]) -> Vec<Finding> {
-    findings.to_vec()
+    let mut grouped_formats: BTreeMap<String, Vec<&Finding>> = BTreeMap::new();
+    let mut result = Vec::new();
+    for finding in findings {
+        match finding.kind {
+            FindingKind::Rule => result.push(finding.clone()),
+            FindingKind::Format => grouped_formats
+                .entry(finding.location.path().to_owned())
+                .or_default()
+                .push(finding),
+        }
+    }
+    for group in grouped_formats.into_values() {
+        if let Some(collapsed) = build_collapsed_format(&group) {
+            result.push(collapsed);
+        }
+    }
+    result
+}
+
+fn normalize_path(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    let unified = trimmed.replace('\\', "/");
+    if unified.is_empty() || unified.starts_with('/') {
+        return Err(CoreError::InvalidPath {
+            path: raw.to_owned(),
+        });
+    }
+    let segments = collect_safe_segments(&unified, raw)?;
+    if segments.is_empty() {
+        return Err(CoreError::InvalidPath {
+            path: raw.to_owned(),
+        });
+    }
+    Ok(segments.join("/"))
+}
+
+fn collect_safe_segments<'a>(unified: &'a str, raw: &str) -> Result<Vec<&'a str>, CoreError> {
+    let mut segments = Vec::new();
+    for part in unified.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if segments.pop().is_none() {
+                return Err(CoreError::InvalidPath {
+                    path: raw.to_owned(),
+                });
+            }
+            continue;
+        }
+        segments.push(part);
+    }
+    Ok(segments)
+}
+
+fn is_in_scope(finding: &Finding, scope: &DiffScope, scope_mode: ScopeMode) -> bool {
+    let Some(file_diff) = scope.get(finding.location.path()) else {
+        return false;
+    };
+    match (file_diff, scope_mode) {
+        (FileDiff::WholeFile, _) | (FileDiff::Tracked(_), ScopeMode::WholeFile) => true,
+        (FileDiff::Tracked(ranges), ScopeMode::ChangedLines) => matches_ranges(finding, ranges),
+    }
+}
+
+fn matches_ranges(finding: &Finding, ranges: &[LineRange]) -> bool {
+    let Some(start) = finding.location.line() else {
+        return true;
+    };
+    let end = finding.end_line.unwrap_or(start).max(start);
+    let Ok(span) = LineRange::new(start, end) else {
+        return false;
+    };
+    ranges.iter().any(|range| range.overlaps(span))
+}
+
+fn is_shadowed(
+    finding: &Finding,
+    rules: &[ShadowRule],
+    error_keys: &BTreeSet<(&str, Option<usize>, &str)>,
+) -> bool {
+    if finding.severity != Severity::Warning {
+        return false;
+    }
+    rules.iter().any(|rule| {
+        rule.warning_rule == finding.rule
+            && error_keys.contains(&(
+                finding.location.path(),
+                finding.location.line(),
+                rule.error_rule.as_str(),
+            ))
+    })
+}
+
+type FindingKey<'a> = (
+    &'a str,
+    &'a str,
+    Severity,
+    FindingKind,
+    &'a str,
+    Option<usize>,
+    Option<usize>,
+    &'a str,
+);
+
+fn finding_key(finding: &Finding) -> FindingKey<'_> {
+    (
+        finding.tool.as_str(),
+        finding.rule.as_str(),
+        finding.severity,
+        finding.kind,
+        finding.location.path(),
+        finding.location.line(),
+        finding.end_line,
+        finding.message.as_str(),
+    )
+}
+
+fn build_collapsed_format(group: &[&Finding]) -> Option<Finding> {
+    let first = group.first()?;
+    let lines = collect_sorted_lines(group);
+    let location = build_collapsed_location(first.location.path(), &lines)?;
+    let message = format_collapsed_message(&lines, first.message.trim());
+    Some(Finding {
+        tool: first.tool.clone(),
+        rule: first.rule.clone(),
+        severity: first.severity,
+        kind: FindingKind::Format,
+        location,
+        message,
+        end_line: None,
+    })
+}
+
+fn collect_sorted_lines(group: &[&Finding]) -> Vec<usize> {
+    let unique: BTreeSet<usize> = group.iter().filter_map(|f| f.location.line()).collect();
+    unique.into_iter().collect()
+}
+
+fn build_collapsed_location(path: &str, lines: &[usize]) -> Option<Location> {
+    match lines.first() {
+        Some(&line) => Location::new(path, line).ok(),
+        None => Location::file_level(path).ok(),
+    }
+}
+
+fn format_collapsed_message(lines: &[usize], hint: &str) -> String {
+    let prefix = if lines.is_empty() {
+        "Not formatted".to_owned()
+    } else {
+        let joined: Vec<String> = lines.iter().map(usize::to_string).collect();
+        format!("Not formatted (lines {})", joined.join(", "))
+    };
+    if hint.is_empty() {
+        prefix
+    } else if hint.starts_with("run ") {
+        format!("{prefix}; {hint}")
+    } else {
+        format!("{prefix}; run {hint}")
+    }
 }
 
 #[cfg(test)]
@@ -151,7 +342,16 @@ mod tests {
     use crate::error::CoreError;
     use crate::plan::ScopeMode;
 
-    fn rule_finding(path: &str, line: usize, severity: Severity, rule: &str) -> Finding {
+    fn rule_error(path: &str, line: usize, rule: &str) -> Finding {
+        build_rule_finding(path, line, (Severity::Error, rule))
+    }
+
+    fn rule_warning(path: &str, line: usize, rule: &str) -> Finding {
+        build_rule_finding(path, line, (Severity::Warning, rule))
+    }
+
+    fn build_rule_finding(path: &str, line: usize, meta: (Severity, &str)) -> Finding {
+        let (severity, rule) = meta;
         Finding {
             tool: "clippy".to_owned(),
             rule: rule.to_owned(),
@@ -215,14 +415,21 @@ mod tests {
             .insert("src/new.rs", FileDiff::WholeFile)
             .expect("insert");
         let findings = vec![
-            rule_finding("src/lib.rs", 12, Severity::Error, "in_diff"),
-            rule_finding("src/lib.rs", 3, Severity::Error, "outside_diff"),
-            rule_finding("src/new.rs", 99, Severity::Warning, "untracked"),
-            rule_finding("src/other.rs", 1, Severity::Error, "untouched"),
+            rule_error("src/lib.rs", 12, "in_diff"),
+            rule_error("src/lib.rs", 3, "outside_diff"),
+            rule_warning("src/new.rs", 99, "untracked"),
+            rule_error("src/other.rs", 1, "untouched"),
         ];
         let filtered = filter_findings_by_scope(&findings, &scope, ScopeMode::ChangedLines);
         let rules: Vec<_> = filtered.iter().map(|f| f.rule.as_str()).collect();
         assert_eq!(rules, vec!["in_diff", "untracked"]);
+    }
+
+    fn summarize_rules(findings: &[Finding]) -> Vec<(&str, Option<usize>)> {
+        findings
+            .iter()
+            .map(|f| (f.rule.as_str(), f.location.line()))
+            .collect()
     }
 
     #[test]
@@ -232,29 +439,23 @@ mod tests {
             warning_rule: "warn_rule".to_owned(),
         }];
         let findings = vec![
-            rule_finding("src/lib.rs", 10, Severity::Error, "err_rule"),
-            rule_finding("src/lib.rs", 10, Severity::Warning, "warn_rule"),
-            rule_finding("src/lib.rs", 11, Severity::Warning, "warn_rule"),
-            rule_finding("src/lib.rs", 10, Severity::Warning, "other_warn"),
+            rule_error("src/lib.rs", 10, "err_rule"),
+            rule_warning("src/lib.rs", 10, "warn_rule"),
+            rule_warning("src/lib.rs", 11, "warn_rule"),
+            rule_warning("src/lib.rs", 10, "other_warn"),
         ];
         let remaining = apply_shadow_rules(&findings, &rules);
-        let summary: Vec<_> = remaining
-            .iter()
-            .map(|f| (f.rule.as_str(), f.location.line()))
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                ("err_rule", Some(10)),
-                ("warn_rule", Some(11)),
-                ("other_warn", Some(10)),
-            ]
-        );
+        let expected = vec![
+            ("err_rule", Some(10)),
+            ("warn_rule", Some(11)),
+            ("other_warn", Some(10)),
+        ];
+        assert_eq!(summarize_rules(&remaining), expected);
     }
 
     #[test]
     fn deduplicates_identical_findings_and_collapses_format_findings_per_file() {
-        let dup = rule_finding("src/lib.rs", 4, Severity::Error, "r1");
+        let dup = rule_error("src/lib.rs", 4, "r1");
         let input = vec![
             dup.clone(),
             dup,
