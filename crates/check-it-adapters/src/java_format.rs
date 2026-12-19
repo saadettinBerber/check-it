@@ -1,11 +1,11 @@
-//! Adapter for `google-java-format` check mode with pure-Rust line diffing.
+//! Adapter for `google-java-format` check and apply modes with pure-Rust line diffing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use check_it_core::{
-    DiffScope, FileDiff, Finding, FindingKind, LineRange, Location, PlanStep, ScopeMode, Severity,
-    StepSpec, ToolOutcome,
+    DiffScope, FileDiff, Finding, FindingKind, FormatMode, LineRange, Location, PlanStep,
+    ScopeMode, Severity, StepSpec, ToolOutcome,
 };
 use check_it_platform::{CommandOutput, CommandRunner, CommandSpec, normalize_relative_path};
 
@@ -53,13 +53,13 @@ pub fn run_java_format(
         jar_path: &jar_path,
         runner,
     };
-    check_targets(&targets, &run)
+    run_targets(&targets, &run)
 }
 
-fn check_targets(targets: &[FormatTarget<'_>], run: &FormatRun<'_>) -> ToolOutcome {
+fn run_targets(targets: &[FormatTarget<'_>], run: &FormatRun<'_>) -> ToolOutcome {
     let mut findings = Vec::new();
     for target in targets {
-        match check_single_target(target, run) {
+        match run_single_target(target, run) {
             Ok(Some(finding)) => findings.push(finding),
             Ok(None) => {}
             Err(outcome) => return outcome,
@@ -68,7 +68,7 @@ fn check_targets(targets: &[FormatTarget<'_>], run: &FormatRun<'_>) -> ToolOutco
     ToolOutcome::ScopedFindings(findings)
 }
 
-fn check_single_target(
+fn run_single_target(
     target: &FormatTarget<'_>,
     run: &FormatRun<'_>,
 ) -> Result<Option<Finding>, ToolOutcome> {
@@ -80,7 +80,12 @@ fn check_single_target(
     if output.exit_code != 0 {
         return Err(exit_status_error(&output));
     }
-    compare_with_disk(target.path, &output.stdout, &run.ctx.workspace_root)
+    match run.ctx.format_mode {
+        FormatMode::CheckOnly => {
+            compare_with_disk(target.path, &output.stdout, &run.ctx.workspace_root)
+        }
+        FormatMode::Apply => Ok(None),
+    }
 }
 
 fn compare_with_disk(
@@ -128,6 +133,9 @@ fn build_format_finding(rel_path: &str, line: usize) -> Result<Finding, ToolOutc
 
 fn build_command_spec(target: &FormatTarget<'_>, run: &FormatRun<'_>) -> CommandSpec {
     let mut args = base_java_args(run.jar_path);
+    if run.ctx.format_mode == FormatMode::Apply {
+        args.push("--replace".to_owned());
+    }
     for (start, end) in &target.ranges {
         args.push("--lines".to_owned());
         args.push(format!("{start}:{end}"));

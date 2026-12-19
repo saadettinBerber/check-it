@@ -109,22 +109,14 @@ fn returns_environment_error_when_java_formatter_exits_nonzero() {
         program: "java".to_owned(),
     });
 
-    assert_env_error(
-        run_java_format(&step, &ctx, &failing),
-        "google-java-format",
-        "syntax error",
-    );
+    assert_java_env_error(run_java_format(&step, &ctx, &failing), "syntax error");
     ctx.format_mode = FormatMode::Apply;
-    assert_env_error(
-        run_java_format(&step, &ctx, &failing),
-        "google-java-format",
-        "syntax error",
-    );
-    assert_env_error(
-        run_java_format(&step, &ctx, &missing),
-        "google-java-format",
-        "not found",
-    );
+    assert_java_env_error(run_java_format(&step, &ctx, &failing), "syntax error");
+    assert_java_env_error(run_java_format(&step, &ctx, &missing), "not found");
+}
+
+fn assert_java_env_error(outcome: ToolOutcome, needle: &str) {
+    assert_env_error(outcome, "google-java-format", needle);
 }
 
 fn single_java_scope(path: &str) -> DiffScope {
