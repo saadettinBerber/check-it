@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use check_it_core::{FileDiff, LineRange};
 use check_it_git::GitInspector;
 use check_it_platform::{
-    CommandRunner, CommandSpec, SystemCommandRunner, canonicalize_or_lexical,
+    CommandOutput, CommandRunner, CommandSpec, PlatformError, SystemCommandRunner,
+    canonicalize_or_lexical,
 };
 use tempfile::TempDir;
 
@@ -13,40 +14,37 @@ struct IsolatedGitRunner {
 }
 
 impl CommandRunner for IsolatedGitRunner {
-    fn run(
-        &self,
-        spec: &CommandSpec,
-    ) -> Result<check_it_platform::CommandOutput, check_it_platform::PlatformError> {
+    fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, PlatformError> {
         let mut isolated = spec.clone();
-        isolated
-            .env
-            .insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        isolated.env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        isolated
-            .env
-            .insert("GIT_TERMINAL_PROMPT".into(), "0".into());
-        isolated
-            .env
-            .insert("GIT_AUTHOR_NAME".into(), "Test User".into());
-        isolated
-            .env
-            .insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
-        isolated
-            .env
-            .insert("GIT_COMMITTER_NAME".into(), "Test User".into());
-        isolated
-            .env
-            .insert("GIT_COMMITTER_EMAIL".into(), "test@example.com".into());
-        let mut args = vec![
-            "-c".into(),
-            "core.hooksPath=/dev/null".into(),
-            "-c".into(),
-            "commit.gpgsign=false".into(),
-        ];
-        args.extend(isolated.args);
-        isolated.args = args;
+        apply_isolation_env(&mut isolated);
+        prepend_isolation_flags(&mut isolated);
         self.inner.run(&isolated)
     }
+}
+
+fn apply_isolation_env(spec: &mut CommandSpec) {
+    for (key, value) in [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_AUTHOR_NAME", "Test User"),
+        ("GIT_AUTHOR_EMAIL", "test@example.com"),
+        ("GIT_COMMITTER_NAME", "Test User"),
+        ("GIT_COMMITTER_EMAIL", "test@example.com"),
+    ] {
+        spec.env.insert(key.into(), value.into());
+    }
+}
+
+fn prepend_isolation_flags(spec: &mut CommandSpec) {
+    let mut args = vec![
+        "-c".into(),
+        "core.hooksPath=/dev/null".into(),
+        "-c".into(),
+        "commit.gpgsign=false".into(),
+    ];
+    args.append(&mut spec.args);
+    spec.args = args;
 }
 
 fn isolated_runner() -> IsolatedGitRunner {
@@ -92,23 +90,25 @@ fn canonical(path: &Path) -> PathBuf {
     canonicalize_or_lexical(path)
 }
 
+fn init_committed_repo(dir: &Path, rel: &str, content: &str) -> String {
+    init_repo(dir);
+    write_file(dir, rel, content);
+    commit_all(dir, "initial")
+}
+
 #[test]
 fn collects_tracked_and_untracked_files_relative_to_worktree_root() {
     let temp = TempDir::new().expect("tempdir");
-    init_repo(temp.path());
-    write_file(temp.path(), "src/lib.rs", "fn a() {}\nfn b() {}\n");
-    commit_all(temp.path(), "initial");
+    init_committed_repo(temp.path(), "src/lib.rs", "fn a() {}\nfn b() {}\n");
     write_file(temp.path(), "src/lib.rs", "fn a() {}\nfn b_mod() {}\n");
     write_file(temp.path(), "src/new.rs", "pub fn added() {}\n");
     let runner = isolated_runner();
     let inspector = GitInspector::new(&runner);
 
-    let info = inspector
-        .repo_info(&temp.path().join("src"))
-        .expect("repo info");
+    let info = inspector.repo_info(&temp.path().join("src")).expect("info");
     let scope = inspector
         .diff_scope(&info.worktree_root, "HEAD")
-        .expect("diff scope");
+        .expect("scope");
 
     assert_eq!(info.worktree_root, canonical(temp.path()));
     assert_eq!(scope.file_count(), 2);
@@ -122,17 +122,11 @@ fn collects_tracked_and_untracked_files_relative_to_worktree_root() {
 #[test]
 fn resolves_distinct_git_dir_for_linked_worktree() {
     let temp = TempDir::new().expect("tempdir");
-    let main_repo = temp.path().join("main");
-    let linked_wt = temp.path().join("linked");
+    let (main_repo, linked_wt) = (temp.path().join("main"), temp.path().join("linked"));
     fs::create_dir_all(&main_repo).expect("create main repo dir");
-    init_repo(&main_repo);
-    write_file(&main_repo, "README.md", "hello\n");
-    commit_all(&main_repo, "initial");
+    init_committed_repo(&main_repo, "README.md", "hello\n");
     let wt_arg = linked_wt.to_string_lossy().into_owned();
-    run_git(
-        &main_repo,
-        &["worktree", "add", "-b", "feature", &wt_arg],
-    );
+    run_git(&main_repo, &["worktree", "add", "-b", "feature", &wt_arg]);
     let runner = isolated_runner();
     let inspector = GitInspector::new(&runner);
 
