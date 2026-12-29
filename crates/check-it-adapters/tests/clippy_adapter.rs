@@ -41,8 +41,15 @@ fn skips_test_only_lints_for_test_and_bench_targets() {
     let json = [
         diag_json("test", "clippy::unwrap_used", ("src/a.rs", 1)),
         diag_json("bench", "clippy::dbg_macro", ("src/a.rs", 2)),
-        diag_json("test", "clippy::too_many_arguments", ("src/a.rs", 3)),
-        diag_json("lib", "clippy::unwrap_used", ("src/a.rs", 4)),
+        diag_json("test", "clippy::wildcard_imports", ("src/a.rs", 3)),
+        diag_json("test", "clippy::too_many_arguments", ("src/a.rs", 4)),
+        diag_json("lib", "clippy::unwrap_used", ("src/a.rs", 5)),
+        diag_json("lib", "clippy::wildcard_imports", ("src/a.rs", 6)),
+        diag_json(
+            "lib",
+            "clippy::allow_attributes_without_reason",
+            ("src/a.rs", 7),
+        ),
     ]
     .join("\n");
     let runner = RecordingRunner::returning(command_output(0, &json, ""));
@@ -52,8 +59,10 @@ fn skips_test_only_lints_for_test_and_bench_targets() {
     assert_eq!(
         summarize_findings(&findings),
         vec![
-            ("too_many_arguments", Some(3), Severity::Error),
-            ("unwrap_used", Some(4), Severity::Error),
+            ("too_many_arguments", Some(4), Severity::Error),
+            ("unwrap_used", Some(5), Severity::Error),
+            ("wildcard_imports", Some(6), Severity::Error),
+            ("allow_attributes_without_reason", Some(7), Severity::Error),
         ]
     );
 }

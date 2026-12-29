@@ -99,6 +99,9 @@ fn splits_main_and_test_sources_with_embedded_configs_and_max_body() {
     let test_cfg = fs::read_to_string(flag_value(&calls[1], "-c")).expect("read test cfg");
     assert!(main_cfg.contains(r#"<property name="max" value="12"/>"#));
     assert!(main_cfg.contains("more than 12 statements"));
+    assert!(main_cfg.contains(r#"<property name="id" value="privateBooleanFlagParam"/>"#));
+    assert!(main_cfg.contains(r#"<property name="id" value="loneNegativeCondition"/>"#));
+    assert!(main_cfg.contains(r#"<property name="id" value="commandReturnsBoolean"/>"#));
     assert!(test_cfg.contains(r#"<property name="id" value="noAssertion"/>"#));
     assert_disjoint_source_args(&calls[0], &calls[1]);
 }

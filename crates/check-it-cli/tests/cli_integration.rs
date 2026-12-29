@@ -181,10 +181,10 @@ fn setup_changed_line_repo() -> (TestEnv, String, PathBuf) {
     env.git(&["commit", "-m", "chore: change line 3"]);
     let warn = ClippyDiag {
         level: "warning",
-        rule: "wildcard_imports",
+        rule: "print_stdout",
         file: "src/lib.rs",
         line: 1,
-        message: "wildcard import on untouched line",
+        message: "print_stdout on untouched line",
     };
     let fixture = env.write_clippy_fixture(&[warn.to_json_line()]);
     (env, base, fixture)
@@ -210,7 +210,7 @@ fn runs_check_flow_with_class_since_and_strict_flags() {
     let whole_file = run_check_with_fixture(&env, &class_args, &fixture);
     assert_eq!(whole_file.status.code(), Some(1));
     assert!(stdout_str(&whole_file).contains("src/lib.rs"));
-    assert!(stdout_str(&whole_file).contains("wildcard_imports"));
+    assert!(stdout_str(&whole_file).contains("print_stdout"));
     assert_eq!(stderr_str(&whole_file), "");
 }
 
@@ -268,10 +268,10 @@ fn setup_mixed_findings_repo() -> (TestEnv, PathBuf) {
     };
     let warn_diag = ClippyDiag {
         level: "warning",
-        rule: "wildcard_imports",
+        rule: "print_stdout",
         file: "src/lib.rs",
         line: 1,
-        message: "wildcard import found",
+        message: "print_stdout used in prod",
     };
     setup_edited_repo_with_diags(&[err_diag, warn_diag])
 }
@@ -290,10 +290,10 @@ fn list_log_files(dir: &Path) -> Vec<PathBuf> {
 fn setup_warning_only_repo() -> (TestEnv, PathBuf) {
     let warn_diag = ClippyDiag {
         level: "warning",
-        rule: "wildcard_imports",
+        rule: "print_stdout",
         file: "src/lib.rs",
         line: 1,
-        message: "wildcard import found",
+        message: "print_stdout used in prod",
     };
     setup_edited_repo_with_diags(&[warn_diag])
 }
@@ -321,11 +321,11 @@ fn assert_mixed_stdout_and_log(out: &str, logs: &[PathBuf]) {
     let summary = "check-it: 1 files — 1 error(s), 1 warning(s)";
     let error_line = ":1 ERROR [unwrap_used] used unwrap in prod";
     assert!(out.contains(summary) && out.contains(error_line), "{out}");
-    assert!(!out.contains("WARNING [wildcard_imports]"), "{out}");
-    assert!(out.contains("warnings: wildcard_imports(1) -> "), "{out}");
+    assert!(!out.contains("WARNING [print_stdout]"), "{out}");
+    assert!(out.contains("warnings: print_stdout(1) -> "), "{out}");
     assert_eq!(logs.len(), 1, "expected 1 warning log, got {logs:?}");
     let log_text = fs::read_to_string(&logs[0]).expect("read log");
-    assert!(log_text.contains("wildcard_imports"));
+    assert!(log_text.contains("print_stdout"));
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn strict_mode_prints_warnings_to_stdout_exits_one_and_writes_no_log() {
     );
     assert_eq!(stderr_str(&output), "");
     assert!(
-        out.contains(":1 WARNING [wildcard_imports] wildcard import found"),
+        out.contains(":1 WARNING [print_stdout] print_stdout used in prod"),
         "{out}"
     );
     assert!(!out.contains("warnings:"), "{out}");

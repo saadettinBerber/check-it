@@ -30,6 +30,7 @@ const DEFAULT_CLIPPY_LINTS: &[&str] = &[
     "dbg_macro",
     "let_underscore_must_use",
     "wildcard_imports",
+    "allow_attributes_without_reason",
 ];
 
 const ERROR_LINTS: &[&str] = &[
@@ -39,6 +40,8 @@ const ERROR_LINTS: &[&str] = &[
     "panic",
     "dbg_macro",
     "let_underscore_must_use",
+    "wildcard_imports",
+    "allow_attributes_without_reason",
 ];
 
 const WARN_LINTS: &[&str] = &[
@@ -46,7 +49,6 @@ const WARN_LINTS: &[&str] = &[
     "struct_excessive_bools",
     "print_stdout",
     "print_stderr",
-    "wildcard_imports",
 ];
 
 const TEST_ONLY_LINTS: &[&str] = &[
@@ -56,6 +58,7 @@ const TEST_ONLY_LINTS: &[&str] = &[
     "print_stdout",
     "print_stderr",
     "dbg_macro",
+    "wildcard_imports",
 ];
 
 const END_LINE_LINTS: &[&str] = &[
