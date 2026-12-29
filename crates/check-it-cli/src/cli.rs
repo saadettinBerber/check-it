@@ -35,6 +35,7 @@ pub struct CliRequest {
     pub base_branch: Option<String>,
     pub output_mode: OutputMode,
     pub format_mode: FormatMode,
+    pub json: bool,
     pub max_body: Option<NonZeroUsize>,
     pub config_dir: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
@@ -97,6 +98,9 @@ struct SharedFlags {
     /// Apply formatters before recomputing diff scope and running checks.
     #[arg(long, global = true)]
     format: bool,
+    /// Emit structured JSON output to stdout.
+    #[arg(long, global = true)]
+    json: bool,
     /// Override the maximum statement count per method body for Checkstyle.
     #[arg(long, global = true, value_name = "STATEMENTS")]
     max_body: Option<NonZeroUsize>,
@@ -162,6 +166,7 @@ fn into_request(raw: RawCli) -> CliRequest {
         base_branch: selected.base_branch,
         output_mode: raw.flags.output_mode(),
         format_mode: raw.flags.format_mode(),
+        json: raw.flags.json,
         max_body: raw.flags.max_body,
         config_dir: raw.flags.config_dir,
         cwd: raw.flags.cwd,
@@ -233,7 +238,21 @@ mod tests {
         assert_eq!(req.base_branch, None);
         assert_eq!(req.output_mode, OutputMode::Default);
         assert_eq!(req.format_mode, FormatMode::CheckOnly);
+        assert!(!req.json);
         assert_eq!(req.max_body, None);
+    }
+
+    #[test]
+    fn parses_json_flag_globally() {
+        let top = parse_args(["check-it", "--json"]).expect("top-level --json");
+        assert!(top.json);
+
+        let sub = parse_args(["check-it", "check", "--json", "--strict"]).expect("subcommand");
+        assert!(sub.json);
+        assert_eq!(sub.output_mode, OutputMode::Strict);
+
+        let final_cmd = parse_args(["check-it", "final", "--json"]).expect("final --json");
+        assert!(final_cmd.json);
     }
 
     #[test]

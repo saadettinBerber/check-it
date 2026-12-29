@@ -117,6 +117,7 @@ impl DoctorEnv {
             base_branch: None,
             output_mode: OutputMode::Default,
             format_mode: FormatMode::CheckOnly,
+            json: false,
             max_body: None,
             config_dir: Some(self.config_dir.clone()),
             cwd: Some(self.repo.clone()),

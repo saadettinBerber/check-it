@@ -20,7 +20,7 @@ use crate::log_store::{
     cargo_target_dir_override, prune_old_logs, resolve_log_dir, write_warning_log,
 };
 use crate::preflight::{group_steps, verify_required_tools};
-use crate::render::{render_no_changes, render_report};
+use crate::render::{render_json_no_changes, render_json_report, render_no_changes, render_report};
 
 const FINAL_FLOW: &str = "final";
 const DEFAULT_SINCE: &str = "HEAD";
@@ -77,10 +77,15 @@ fn run_inner(request: &CliRequest) -> Result<PipelineOutput, String> {
     };
     let diff_scope = resolve_and_optionally_format(&prepared, &target)?;
     if is_empty_scope(diff_scope.as_ref()) {
-        return Ok(clean_output(render_no_changes()));
+        let out = if request.json {
+            render_json_no_changes()
+        } else {
+            render_no_changes()
+        };
+        return Ok(clean_output(out));
     }
     let report = execute_prepared(&prepared, diff_scope.as_ref(), target.diff_base);
-    report_output(&report, &log_dir)
+    report_output(&report, &log_dir, request.json)
 }
 
 fn resolve_run_log_dir(prepared: &PreparedRun) -> PathBuf {
@@ -380,13 +385,18 @@ fn count_checked_files(diff_scope: Option<&DiffScope>, findings: &[Finding]) -> 
     unique.len()
 }
 
-fn report_output(report: &Report, log_dir: &Path) -> Result<PipelineOutput, String> {
+fn report_output(report: &Report, log_dir: &Path, json: bool) -> Result<PipelineOutput, String> {
     if report.exit_outcome == ExitOutcome::EnvironmentError {
         return Ok(error_output(report.environment_errors.join("\n")));
     }
     let log_path = maybe_write_warning_log(report, log_dir)?;
+    let stdout = if json {
+        render_json_report(report, log_path.as_deref())
+    } else {
+        render_report(report, log_path.as_deref())
+    };
     Ok(PipelineOutput {
-        stdout: render_report(report, log_path.as_deref()),
+        stdout,
         stderr: String::new(),
         exit_code: report.exit_outcome.code(),
     })

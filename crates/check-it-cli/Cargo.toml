@@ -19,6 +19,7 @@ check-it-git.workspace = true
 check-it-config.workspace = true
 check-it-adapters.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

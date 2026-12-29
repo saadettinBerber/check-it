@@ -8,6 +8,7 @@ use check_it_platform::CommandRunner;
 
 use crate::cargo_mutants::run_cargo_mutants;
 use crate::checkstyle::run_checkstyle;
+use crate::clean_sensor::run_clean_sensor;
 use crate::clippy::run_clippy;
 use crate::context::{AdapterContext, env_error};
 use crate::custom::run_custom_step;
@@ -130,6 +131,7 @@ fn execute_step(
             "clippy" => run_clippy(step, ctx, runner),
             "google-java-format" => run_java_format(plan_step, ctx, runner),
             "checkstyle" => run_checkstyle(plan_step, ctx, runner),
+            "clean-sensor" => run_clean_sensor(plan_step, ctx, runner),
             "law-of-demeter" => run_law_of_demeter(plan_step, ctx, runner),
             "cargo-mutants" => run_cargo_mutants(plan_step, ctx, runner),
             "error-prone" => run_error_prone(plan_step, ctx, runner),

@@ -182,12 +182,13 @@ fn format_from_path(path: &Path) -> Result<ConfigFormat, ConfigError> {
 }
 
 fn default_steps() -> BTreeMap<String, StepLayer> {
-    let specs: [(&str, &[&str]); 8] = [
+    let specs: [(&str, &[&str]); 9] = [
         ("rustfmt", &["cargo", "rustfmt"]),
         ("clippy", &["cargo", "cargo-clippy"]),
         ("google-java-format", &["java"]),
         ("checkstyle", &["java"]),
         ("law-of-demeter", &[]),
+        ("clean-sensor", &[]),
         ("cargo-mutants", &["cargo", "cargo-mutants", "git"]),
         ("pit", &["mvn"]),
         ("error-prone", &["java", "javac", "mvn"]),

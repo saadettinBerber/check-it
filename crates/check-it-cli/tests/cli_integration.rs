@@ -471,3 +471,101 @@ fn warning_log_write_failure_writes_to_stderr_and_exits_two() {
             .contains("warning log")
     );
 }
+
+#[test]
+fn json_mode_emits_schema_v1_for_no_changes() {
+    let env = TestEnv::new();
+    env.init_git_repo();
+
+    let output = env
+        .command()
+        .args(["check", "--json"])
+        .output()
+        .expect("run check --json");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    let json: serde_json::Value = serde_json::from_str(&stdout_str(&output)).expect("valid json");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["checked_files"], 0);
+    assert_eq!(json["error_count"], 0);
+    assert_eq!(json["warning_count"], 0);
+    assert_eq!(json["strict"], false);
+    assert_eq!(json["exit_code"], 0);
+    assert!(json["warning_log_path"].is_null());
+    assert_eq!(json["findings"], serde_json::json!([]));
+    assert_eq!(json["warning_summary"], serde_json::json!([]));
+    assert_eq!(json["environment_errors"], serde_json::json!([]));
+}
+
+#[test]
+fn json_mode_includes_all_errors_and_warnings_deterministically() {
+    let (env, fixture) = setup_mixed_findings_repo();
+
+    let output = run_check_with_fixture(&env, &["check", "--json"], &fixture);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    let json: serde_json::Value = serde_json::from_str(&stdout_str(&output)).expect("valid json");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["checked_files"], 1);
+    assert_eq!(json["error_count"], 1);
+    assert_eq!(json["warning_count"], 1);
+    assert_eq!(json["strict"], false);
+    assert_eq!(json["exit_code"], 1);
+    assert!(json["warning_log_path"].is_string());
+
+    let findings = json["findings"].as_array().expect("findings array");
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0]["severity"], "error");
+    assert_eq!(findings[0]["kind"], "rule");
+    assert_eq!(findings[0]["rule"], "unwrap_used");
+    assert_eq!(findings[0]["file"], "src/lib.rs");
+    assert_eq!(findings[0]["line"], 1);
+    assert!(findings[0]["end_line"].is_null());
+
+    assert_eq!(findings[1]["severity"], "warning");
+    assert_eq!(findings[1]["kind"], "rule");
+    assert_eq!(findings[1]["rule"], "print_stdout");
+    assert_eq!(
+        json["warning_summary"],
+        serde_json::json!([{ "rule": "print_stdout", "count": 1 }])
+    );
+    assert_eq!(json["environment_errors"], serde_json::json!([]));
+}
+
+#[test]
+fn json_mode_strict_sets_strict_flag_and_null_warning_log() {
+    let (env, fixture) = setup_warning_only_repo();
+
+    let output = run_check_with_fixture(&env, &["check", "--json", "--strict"], &fixture);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_str(&output));
+    assert_eq!(stderr_str(&output), "");
+    let json: serde_json::Value = serde_json::from_str(&stdout_str(&output)).expect("valid json");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["strict"], true);
+    assert_eq!(json["exit_code"], 1);
+    assert_eq!(json["error_count"], 0);
+    assert_eq!(json["warning_count"], 1);
+    assert!(json["warning_log_path"].is_null());
+    let findings = json["findings"].as_array().expect("findings array");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["severity"], "warning");
+    assert_eq!(findings[0]["rule"], "print_stdout");
+}
+
+#[test]
+fn json_mode_invalid_flag_writes_stderr_and_exits_two() {
+    let env = TestEnv::new();
+
+    let output = env
+        .command()
+        .args(["check", "--json", "--no-such-flag"])
+        .output()
+        .expect("run invalid flag");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout_str(&output), "");
+    assert!(stderr_str(&output).contains("--no-such-flag"));
+}

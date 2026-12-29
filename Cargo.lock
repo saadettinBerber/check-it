@@ -43,6 +43,7 @@ dependencies = [
  "check-it-git",
  "check-it-platform",
  "clap",
+ "serde_json",
  "tempfile",
 ]
 

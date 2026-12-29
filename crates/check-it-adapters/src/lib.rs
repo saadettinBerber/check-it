@@ -2,6 +2,7 @@
 
 pub mod cargo_mutants;
 pub mod checkstyle;
+pub mod clean_sensor;
 mod clippy;
 mod clippy_config;
 mod context;
